@@ -1,0 +1,341 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "bundle_id",
+  "agent",
+  "result",
+  "lookups",
+  "findings",
+  "refuted"
+ ],
+ "properties": {
+  "bundle_id": {
+   "type": "string"
+  },
+  "agent": {
+   "type": "string",
+   "enum": [
+    "memory",
+    "lifetime",
+    "concurrency"
+   ]
+  },
+  "result": {
+   "type": "string",
+   "enum": [
+    "found",
+    "none"
+   ]
+  },
+  "lookups": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "findings": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "class",
+     "out_of_class",
+     "location",
+     "trigger",
+     "preconditions",
+     "attacker_input",
+     "decode_site",
+     "missing_check",
+     "target_value",
+     "impact",
+     "teardown",
+     "confidence",
+     "oracle",
+     "evidence",
+     "confirms_lead"
+    ],
+    "properties": {
+     "class": {
+      "type": "string",
+      "enum": [
+       "memory",
+       "lifetime",
+       "concurrency"
+      ]
+     },
+     "out_of_class": {
+      "type": "boolean"
+     },
+     "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "file",
+       "line"
+      ],
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "line": {
+        "type": "integer"
+       }
+      }
+     },
+     "trigger": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "what",
+        "how",
+        "prog",
+        "proc",
+        "path"
+       ],
+       "properties": {
+        "what": {
+         "type": "string"
+        },
+        "how": {
+         "type": "string",
+         "enum": [
+          "rpc",
+          "local"
+         ]
+        },
+        "prog": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "enum": [
+          "nfs2",
+          "nfs3",
+          "nfs4.0",
+          "nfs4.1",
+          "nfs4.2",
+          "nfsacl2",
+          "nfsacl3",
+          "nlm1",
+          "nlm3",
+          "nlm4",
+          "nlm-cb1",
+          "nlm-cb3",
+          "nlm-cb4",
+          "nsm1",
+          "nfs4-cb",
+          null
+         ]
+        },
+        "proc": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "path": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "preconditions": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "what",
+        "why",
+        "silent"
+       ],
+       "properties": {
+        "what": {
+         "type": "string"
+        },
+        "why": {
+         "type": "string"
+        },
+        "silent": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "attacker_input": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "decode_site": {
+      "anyOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "fn",
+         "file",
+         "line"
+        ],
+        "properties": {
+         "fn": {
+          "type": "string"
+         },
+         "file": {
+          "type": "string"
+         },
+         "line": {
+          "type": "integer"
+         }
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "missing_check": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "target_value": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "impact": {
+      "type": "string"
+     },
+     "teardown": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "confidence": {
+      "type": "string",
+      "enum": [
+       "low",
+       "medium",
+       "high"
+      ]
+     },
+     "oracle": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "kind",
+        "match"
+       ],
+       "properties": {
+        "kind": {
+         "type": "string",
+         "enum": [
+          "sanitizer",
+          "assert",
+          "probe",
+          "leak",
+          "inject"
+         ],
+         "description": "what it is judged by. Which kinds this round collects is set by `oracle_policy.kinds` in `lab.json`, and the policy block of the prompt says what has to be written for each kind. If none of the kinds can judge it, leave oracle as an **empty array** and write why none of the five kinds works"
+        },
+        "match": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "file",
+        "line",
+        "quote"
+       ],
+       "properties": {
+        "file": {
+         "type": "string"
+        },
+        "line": {
+         "type": "integer"
+        },
+        "quote": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "confirms_lead": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "refuted": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "hypothesis",
+     "reason",
+     "evidence",
+     "of"
+    ],
+    "properties": {
+     "hypothesis": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "evidence": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "file",
+        "line",
+        "quote"
+       ],
+       "properties": {
+        "file": {
+         "type": "string"
+        },
+        "line": {
+         "type": "integer"
+        },
+        "quote": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "of": {
+      "type": "string",
+      "enum": [
+       "lead",
+       "own"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

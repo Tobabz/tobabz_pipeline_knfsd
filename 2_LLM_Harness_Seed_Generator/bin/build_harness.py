@@ -1,0 +1,1782 @@
+#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import provenance as PROV
+import assert_oracle as ASSERT
+import inject_oracle as INJECT
+import probe_oracle as PROBE
+import log_oracle as LOGO
+import no_oracle as NOOR
+import seed as S
+import xdr
+from gen_prompts import LAB
+
+HERE = pathlib.Path(__file__).resolve().parent
+S2 = HERE.parent
+PREP = pathlib.Path(os.environ.get("PREP", S2.parent / "0_Pipeline_Preparation"))
+SURFACE = PREP / "surface.jsonl"
+ASYNC = PREP / "async_entry.json"
+DEFERRED_WAIT = int((LAB.get("capabilities") or {}).get("callback_soft_timeout_s") or 0)
+
+BOOL = {"true": True, "false": False, "1": True, "0": False}
+
+CHAIN_NOISE = ("(", "[")
+
+
+def load_surface():
+    if not SURFACE.exists():
+        return {}, []
+    byfn, rows = {}, []
+    for l in SURFACE.read_text().splitlines():
+        if not l.strip():
+            continue
+        r = json.loads(l)
+        rows.append(r)
+        byfn.setdefault(r["fn"], r["file"])
+    return byfn, rows
+
+
+def chain_funcs(h):
+    out = []
+    for st in h.get("trigger") or []:
+        for seg in (st.get("path") or "").split("->"):
+            name = seg.strip()
+            for c in CHAIN_NOISE:
+                name = name.split(c)[0].strip()
+            name = name.split()[0] if name else ""
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
+def fn_at(rows, f, line):
+    for r in rows:
+        if r.get("file") != f:
+            continue
+        ln = r.get("line")
+        if isinstance(ln, list) and len(ln) == 2 and ln[0] <= line <= ln[1]:
+            return r["fn"]
+    return None
+
+
+def load_async():
+    if (LAB.get("capabilities") or {}).get("callback_listener"):
+        return {}
+    if not ASYNC.exists():
+        print(f"  warning: {ASYNC} is missing - targets that cannot be driven are not told apart. "
+              f"Run 0_/bin/09_async_entry.sh", file=sys.stderr)
+        return {}
+    return json.loads(ASYNC.read_text()).get("functions") or {}
+
+
+def reach_targets(h, byfn, rows, undriv=None):
+    undriv = undriv or {}
+
+    def mk(d):
+        u = undriv.get(d["fn"])
+        if u:
+            d["drivable"] = False
+            d["why_not"] = (f"it is only entered from an RPC completion callback ({'·'.join(u['as'])}). "
+                            "A server-side callback is a soft RPC, so it completes after the timeout "
+                            "even with no listener (fs/lockd/host.c:495-501), but S0 never "
+                            "observed this function run - "
+                            "it meets every criterion of async_entry.json")
+            d["deferred_wait_s"] = DEFERRED_WAIT
+        return d
+
+    out, seen = [], set()
+    loc = h.get("location") or {}
+    lf = fn_at(rows, loc.get("file"), loc.get("line")) if loc.get("line") else None
+    if lf:
+        out.append(mk({"fn": lf, "file": loc["file"], "why": "location"}))
+        seen.add(lf)
+    for fn in chain_funcs(h):
+        if fn in seen:
+            continue
+        f = byfn.get(fn)
+        if f is None:
+            out.append(mk({"fn": fn, "file": None, "why": "trigger_path",
+                           "note": "it is not in surface - either out of scope or under a different name"}))
+        else:
+            out.append(mk({"fn": fn, "file": f, "why": "trigger_path"}))
+        seen.add(fn)
+    return out
+
+
+def coerce(T, prog, proc, path, raw):
+    paths = T.arg_paths(prog, proc)
+    if path not in paths:
+        raise S.Bad(f"{prog} {proc}: the field {path!r} is not in the table")
+    return coerce_spec(T, prog, proc, path, paths[path], raw)
+
+
+def const_int(T, raw):
+    tot, got = 0, False
+    for part in str(raw).replace("+", "|").split("|"):
+        nm = part.strip()
+        if not nm:
+            continue
+        v = T.constants.get(nm)
+        if v is None:
+            for e in T.enums.values():
+                if nm in (e.get("values") or {}):
+                    v = e["values"][nm]
+                    break
+        if v is None:
+            return None
+        tot |= int(v)
+        got = True
+    return tot if got else None
+
+
+def coerce_spec(T, prog, proc, path, spec, raw):
+    k = spec["kind"]
+    if isinstance(raw, str) and raw.startswith("$"):
+        return raw
+    if k == "enum":
+        return raw
+    if k == "builtin":
+        if spec.get("type") == "bool":
+            v = str(raw).strip().lower()
+            if v not in BOOL:
+                raise S.Bad(f"{prog} {proc} {path}: not a bool ({raw!r})")
+            return BOOL[v]
+        try:
+            return int(str(raw).strip(), 0)
+        except ValueError:
+            pass
+        v = const_int(T, raw)
+        if v is None:
+            raise S.Bad(f"{prog} {proc} {path}: neither an integer nor a constant name it knows "
+                        f"({raw!r})")
+        return v
+    if k == "string":
+        return str(raw)
+    if k == "union":
+        if (spec.get("default") or {}).get("kind") != "void":
+            raise S.Bad(f"{prog} {proc} {path}: a union field with no default arm "
+                        f"- it cannot be written")
+        if str(raw).strip().lower() not in ("unset", "false", "0", "no", "none",
+                                            "dont_change", ""):
+            raise S.Bad(f"{prog} {proc} {path}: a union field takes only 'unset' "
+                        f"({raw!r})")
+        return {spec["discriminant"]["name"]: 0}
+    if k in ("varopaque", "fixopaque"):
+        v = str(raw)
+        try:
+            bytes.fromhex(v)
+        except ValueError:
+            raise S.Bad(f"{prog} {proc} {path}: {S.hex_why(raw)}")
+        return v
+    if k in ("vararray", "fixarray"):
+        if isinstance(raw, (list, tuple)):
+            return list(raw)
+        v = str(raw).strip()
+        if v.startswith("["):
+            try:
+                arr = json.loads(v)
+            except ValueError:
+                _inner = v.strip()[1:-1].strip() if v.strip().endswith("]") else None
+                if _inner is None:
+                    raise S.Bad(f"{prog} {proc} {path}: an array field but not JSON "
+                                f"({raw!r})")
+                arr = [x.strip().strip('"').strip("'")
+                       for x in _inner.split(",") if x.strip()]
+            if not isinstance(arr, list):
+                raise S.Bad(f"{prog} {proc} {path}: not an array ({raw!r})")
+            return arr
+        v = v.lower()
+        if v in ("", "none", "empty", "unset"):
+            return []
+        raise S.Bad(f"{prog} {proc} {path}: it is an array field - write it as a JSON array "
+                    f"(an empty array is [], a bitmap is like [3]). Got {raw!r}")
+    raise S.Bad(f"{prog} {proc} {path}: a kind that cannot be converted {k!r}")
+
+
+def arg_map(T, prog, proc, pairs, ops=None):
+    flat = {}
+    for it in pairs or []:
+        flat[it.get("path")] = it.get("value")
+    if not ops:
+        return {q: coerce(T, prog, proc, q, v) for q, v in flat.items()}
+    specs = S.op_specs(T, ops, flat)
+    out = {}
+    for q, v in flat.items():
+        if q not in specs:
+            raise S.Bad(f"{prog} COMPOUND: the field {q!r} is not in the op table "
+                        f"(the ones there are {sorted(specs)[:8]})")
+        out[q] = coerce_spec(T, prog, "COMPOUND", q, specs[q], v)
+    return out
+
+
+def zero(spec):
+    k = spec.get("kind")
+    if k == "builtin":
+        return False if spec.get("type") == "bool" else 0
+    if k == "enum":
+        return sorted(spec["domain"], key=lambda x: spec["domain"][x])[0]
+    if k in ("vararray", "fixarray"):
+        return []
+    if k == "union":
+        return {spec["discriminant"]["name"]: 0}
+    return ""
+
+
+HEAD_PATHS = ("tag", "minorversion")
+
+
+OP_DEFAULT_BYTES = {
+    ("OP_EXCHANGE_ID", "eia_clientowner.co_ownerid"): lambda cid: f"h-{cid}".encode().hex(),
+}
+
+
+def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
+             ident=None):
+    flat = {}
+    for it in pairs or []:
+        flat[it.get("path")] = it.get("value")
+
+    def specs_of(f):
+        return S.op_specs(T, ops, f) if ops else T.arg_paths(prog, proc)
+
+    def role_at(key):
+        if not ops:
+            return S.role_of(R, prog, proc, key, T)
+        j = int(key.split("]", 1)[0][len("ops["):])
+        return S.role_of_op(R, (ops[j] or {}).get("op"),
+                            key.split("].", 1)[1] if "]." in key else "")
+
+    head = {}
+    if ops:
+        for key in HEAD_PATHS:
+            if key not in flat:
+                continue
+            v = flat.pop(key)
+            if key == "minorversion":
+                want = S.nfs4_minor(prog)
+                try:
+                    got = int(str(v).strip(), 0)
+                except (TypeError, ValueError):
+                    got = None
+                if got != want:
+                    fixes.append(f"{where}: minorversion {v!r} disagrees with prog {prog} "
+                                 f"- wrote it as {want} to follow prog")
+                head[key] = want
+            else:
+                head[key] = v
+        if head:
+            fixes.append(f"{where}: took the COMPOUND head fields {sorted(head)} as head fields "
+                         f"rather than op fields")
+
+    drop_h = []
+    for key in sorted(flat):
+        try:
+            r = role_at(key)
+        except (S.Bad, ValueError, IndexError, xdr.XdrError):
+            continue
+        if r in S.HARNESS_FILLS:
+            flat.pop(key)
+            drop_h.append(f"{key}({r})")
+    if drop_h:
+        fixes.append(f"{where}: took the fields the runner fills, {drop_h}, out of the seed "
+                     f"- not refusing it, sending the runner's values")
+
+    for _ in range(4):
+        add = {}
+        for key, lf in specs_of(flat).items():
+            if key in flat:
+                continue
+            try:
+                r = role_at(key)
+            except (S.Bad, ValueError, IndexError, xdr.XdrError):
+                continue
+            if r not in S.SEED_FILLS:
+                continue
+            if key in (mut or ()):
+                raise S.Bad(f"{where}: the field {key!r} a mutation axis points at is not in the "
+                            f"seed - the place to shake has to be written by the seed")
+            if r == "identity_slot":
+                if not slots:
+                    nm = str(ident or "owner")
+                    slots.append(nm)
+                    fixes.append(f"{where}: {key} is an identity slot but slots was empty, "
+                                 f"so the slot was made from that step's identity {nm!r}")
+                add[key] = "$" + sorted(slots)[0]
+            else:
+                mk = None
+                if ops:
+                    j = int(key.split("]", 1)[0][len("ops["):])
+                    mk = OP_DEFAULT_BYTES.get(((ops[j] or {}).get("op"),
+                                               key.split("].", 1)[1]
+                                               if "]." in key else ""))
+                add[key] = mk(cid) if mk else zero(lf)
+        if not add:
+            break
+        flat.update(add)
+        fixes.append(f"{where}: filled the missing fields {sorted(add)} with their type defaults")
+
+    final = specs_of(flat)
+    drop = sorted(k for k in flat if k not in final)
+    if drop:
+        for k in drop:
+            flat.pop(k)
+        fixes.append(f"{where}: dropped the fields {drop} that are not in the table (either an unchosen union "
+                     f"arm or not a field of that op)")
+    out = {q: coerce_spec(T, prog, "COMPOUND" if ops else proc, q, final[q], v)
+           for q, v in flat.items()}
+    out.update(head)
+    clamp_session(out, ops, where, fixes)
+    return out
+
+
+CHAN_MIN = {"csa_fore_chan_attrs.ca_maxrequests": 8,
+            "csa_back_chan_attrs.ca_maxrequests": 1,
+            "csa_fore_chan_attrs.ca_maxrequestsize": 4096,
+            "csa_fore_chan_attrs.ca_maxresponsesize": 4096,
+            "csa_fore_chan_attrs.ca_maxoperations": 8,
+            "csa_back_chan_attrs.ca_maxrequestsize": 4096,
+            "csa_back_chan_attrs.ca_maxresponsesize": 4096,
+            "csa_back_chan_attrs.ca_maxoperations": 2}
+
+
+def clamp_session(out, ops, where, fixes):
+    for j, o in enumerate(ops or []):
+        if (o or {}).get("op") != "OP_CREATE_SESSION":
+            continue
+        for sub, lo in CHAN_MIN.items():
+            key = f"ops[{j}].{sub}"
+            v = out.get(key)
+            if isinstance(v, int) and not isinstance(v, bool) and v < lo:
+                out[key] = lo
+                fixes.append(f"{where}: raised {sub} from {v} to {lo} - below that "
+                             f"the server refuses CREATE_SESSION with NFS4ERR_TOOSMALL "
+                             f"and no session is made (measured)")
+
+
+def fill_teardown(T, R, prog, proc, args, steps_args, derived, where):
+    paths = T.arg_paths(prog, proc)
+    for p, spec in paths.items():
+        try:
+            r = S.role_of(R, prog, proc, p, T)
+        except S.Bad:
+            continue
+        if r not in ("fixed", "value") or p in args:
+            continue
+        src = next((a[p] for a in steps_args if p in a), None)
+        args[p] = src if src is not None else zero(spec)
+        derived.append({"at": where, "path": p, "value": args[p],
+                        "from": "the steps value of the same procedure" if src is not None
+                                else "the type default"})
+    return args
+
+
+def seed_filled(T, R, prog, proc):
+    out = {}
+    for p, spec in T.arg_paths(prog, proc).items():
+        try:
+            role = S.role_of(R, prog, proc, p, T)
+        except S.Bad:
+            continue
+        if role in S.HARNESS_FILLS:
+            continue
+        out[p] = (spec, role)
+    return out
+
+
+CONCUR_PRECOND = S.CONCUR_PRECOND
+
+
+STATEID_PRODUCER = {"OP_OPEN": ("open_stateid", "deleg_stateid"),
+                    "OP_LOCK": ("lock_stateid",)}
+STATEID_CONSUMER = {"OP_DELEGRETURN": "deleg_stateid",
+                    "OP_CLOSE": "open_stateid",
+                    "OP_OPEN_DOWNGRADE": "open_stateid",
+                    "OP_LOCKU": "lock_stateid",
+                    "OP_READ": "open_stateid",
+                    "OP_WRITE": "open_stateid",
+                    "OP_SETATTR": "open_stateid"}
+
+
+_FIX = []
+
+
+def check_overlap_binds(g):
+    by = {}
+    for i, st in enumerate(g.get("steps") or []):
+        lab = str(st.get("overlap") or "")
+        if lab:
+            by.setdefault(lab, []).append((i, st))
+    for lab, units in by.items():
+        if len(units) < 2:
+            continue
+        pre = {}
+        _first = min(i for i, _s in units)
+        for j, st0 in enumerate(g.get("steps") or []):
+            if j >= _first:
+                break
+            for op0 in [str(o.get("op") or "") for o in (st0.get("ops") or [])]:
+                for k0 in STATEID_PRODUCER.get(op0, ()):
+                    pre.setdefault(k0, j)
+        made = {}
+        for i, st in units:
+            ops = [str(o.get("op") or "") for o in (st.get("ops") or [])]
+            for op in ops:
+                need = STATEID_CONSUMER.get(op)
+                if need and need in made and need not in pre:
+                    raise S.Bad(
+                        f"steps[{i}]: {op} uses {need}, and it is in the **same overlap "
+                        f"({lab!r})** as steps[{made[need]}], which gives that value. "
+                        f"Overlapping steps are **encoded together and sent at the same "
+                        f"time**, so at that moment there is no response from the earlier step - "
+                        f"the measurement ends as setup_failed. Write it one of two ways: "
+                        f"(1) put the step that gives the value **outside** the overlap and send what it "
+                        f"overlaps with through `contend`, (2) have the overlapping side race with another op "
+                        f"that does not use that stateid")
+            for op in ops:
+                for k in STATEID_PRODUCER.get(op, ()):
+                    made.setdefault(k, i)
+
+
+def wrap_race_block(g, why, fixes):
+    st = g.get("steps") or []
+    if len(st) < 2:
+        return False
+    reps = [int(s.get("repeat") or 1) for s in st]
+    tm = max(reps + [1])
+    if tm < 2:
+        tm = 32
+    tm = min(tm, 256)
+    g["repeat_blocks"] = [{"from": 0, "to": len(st) - 1, "times": tm,
+                           "why": f"the machine filled it: {why} - but "
+                                  f"nothing was written to overlap with. Taking the second declared way, "
+                                  f"setup through the race runs as one block {tm} times"}]
+    for s in st:
+        if int(s.get("repeat") or 1) > 1 and not (s.get("action") or "").strip():
+            s["repeat"] = 1
+    if fixes is not None:
+        fixes.append(f"nothing to overlap with, so steps[0..{len(st) - 1}] were wrapped in "
+                     f"repeat_blocks times={tm} - the setup runs again "
+                     f"on every round. The block took over the steps' repeat")
+    return True
+
+
+def check_contention(rec, g):
+    h = rec.get("hypothesis") or {}
+    pre = " ".join(f"{x.get('what') or ''} {x.get('why') or ''}"
+                   for x in h.get("preconditions") or [])
+    why = ("the class is concurrency" if h.get("class") == "concurrency"
+           else "the premise requires a race" if CONCUR_PRECOND.search(pre) else None)
+    if why is None:
+        return
+    if (g.get("contend") or g.get("repeat_blocks")
+            or any(s.get("overlap") for s in g.get("steps") or [])):
+        return
+    if wrap_race_block(g, why, _FIX):
+        return
+    raise S.Bad(
+        f"{why} - but **there is nothing at all to overlap**: contend is empty, "
+        f"repeat_blocks is empty, and no step has an overlap. Then the steps run "
+        f"one after another and no race window opens. Write one of these: "
+        f"(1) `contend` - the step to send as what it overlaps with, its `at` (which steps entry "
+        f"it overlaps) and a conn **different** from that step's, (2) `repeat_blocks` - from the step that "
+        f"builds the state through the race as one block, 2-256 times, (3) the "
+        f"same `overlap` name on the two steps to overlap. If you judge it is not a race candidate, write "
+        f"that reason in `mutation.why` and read the premise again")
+
+
+def check_oracle_steps(g, trig):
+    xs = g.get("oracle_steps")
+    if xs is None:
+        raise S.Bad("oracle_steps is missing - which step's response the oracle judges has to "
+                    "be written (an empty array if it is sanitizer only)")
+    out = []
+    for x in xs:
+        if not isinstance(x, int) or not (0 <= x < len(trig)):
+            raise S.Bad(f"oracle_steps: the number {x!r} is not in steps "
+                        f"({len(trig)} steps)")
+        if x not in out:
+            out.append(x)
+    return sorted(out)
+
+
+def check_mutation(g, T, R, trig, fixes=None):
+    m = g.get("mutation") or {}
+    axes = m.get("axes") or []
+    if not axes:
+        raise S.Bad("mutation.axes is empty - S4 does not know what to shake")
+    if len(axes) > 12:
+        raise S.Bad(f"mutation.axes has {len(axes)} - this is not the place to write them all out (at most 12)")
+    slots = set(g.get("slots") or [])
+    tds = g.get("teardown") or []
+    out = []
+    for k, ax in enumerate(axes):
+        kind, blk = ax.get("kind"), (ax.get("block") or "steps")
+        vs = ax.get("values") or []
+        if not (ax.get("why") or "").strip():
+            raise S.Bad(f"mutation.axes[{k}]: why is empty")
+        if not vs:
+            raise S.Bad(f"mutation.axes[{k}]: values is empty")
+
+        if kind == "slot":
+            if ax.get("slot") not in slots:
+                raise S.Bad(f"mutation.axes[{k}]: the slot {ax.get('slot')!r} was not declared")
+            for v in vs:
+                try:
+                    bytes.fromhex(v)
+                except Exception:
+                    _v = str(v)
+                    _hex = all(c in "0123456789abcdefABCDEF" for c in _v)
+                    if _hex and len(_v) % 2:
+                        raise S.Bad(
+                            f"mutation.axes[{k}]: the **length of the slot value is odd** "
+                            f"({len(_v)} characters, head {_v[:24]!r}). Two hex characters are one "
+                            f"byte, so it has to be even - decide the byte count and write "
+                            f"twice that many (1,024 bytes = 2,048 characters)")
+                    raise S.Bad(
+                        f"mutation.axes[{k}]: the slot value is not hex "
+                        f"({len(_v)} characters, head {_v[:40]!r})")
+            out.append({"kind": "slot", "slot": ax["slot"], "values": list(vs),
+                        "why": ax["why"]})
+            continue
+
+        n = len(trig) if blk == "steps" else len(tds)
+        i = ax.get("step")
+        if not isinstance(i, int) or not (0 <= i < n):
+            raise S.Bad(f"mutation.axes[{k}]: step {i} is not in {blk} ({n} steps)")
+
+        if kind == "repeat":
+            if blk != "steps":
+                raise S.Bad(f"mutation.axes[{k}]: teardown is not repeated")
+            iv = []
+            for v in vs:
+                try:
+                    x = int(v)
+                except Exception:
+                    raise S.Bad(f"mutation.axes[{k}]: the repeat value {v!r} is not an integer")
+                if x < 1:
+                    raise S.Bad(f"mutation.axes[{k}]: the repeat value {x} has to be 1 or more")
+                iv.append(x)
+            out.append({"kind": "repeat", "block": "steps", "step": i,
+                        "values": iv, "why": ax["why"]})
+            continue
+
+        if kind == "field":
+            t = (trig[i] if blk == "steps" else tds[i])
+            _shifted = int((g.get("_ops_inserted") or {}).get(f"{blk}:{i}") or 0)
+            prog, proc = t.get("prog"), t.get("proc")
+            _src = (g.get("steps") or []) if blk == "steps" else tds
+            gs = _src[i] if i < len(_src) else None
+            if gs and gs.get("ops"):
+                flat = {it.get("path"): it.get("value")
+                        for it in (gs.get("args") or [])}
+                paths = S.op_seed_paths(T, R, gs["ops"], flat)
+            else:
+                paths = seed_filled(T, R, prog, proc)
+            p = ax.get("path")
+            if p not in paths and str(p).startswith("ops[") and gs and gs.get("ops"):
+                _nm = str(p).split("]", 1)[0][len("ops["):]
+                if not _nm.lstrip("-").isdigit():
+                    _hit = [_j for _j, _o in enumerate(gs["ops"])
+                            if str(_o.get("op")) == _nm]
+                    if len(_hit) == 1:
+                        _p2 = f"ops[{_hit[0]}]" + str(p).split("]", 1)[1]
+                        if _p2 in paths:
+                            if fixes is not None:
+                                fixes.append(f"mutation.axes[{k}]: read {p!r}, written as an "
+                                             f"op name, as {_p2!r}")
+                            p = ax["path"] = _p2
+            if p not in paths and _shifted and str(p).startswith("ops["):
+                _j = str(p).split("]", 1)[0][len("ops["):]
+                if _j.isdigit():
+                    _p2 = f"ops[{int(_j) - _shifted}]" + str(p).split("]", 1)[1]
+                    if _p2 in paths:
+                        if fixes is not None:
+                            fixes.append(
+                                f"mutation.axes[{k}]: put {p!r} back to {_p2!r} - "
+                                f"the number in the generated output counted the {_shifted} ops "
+                                f"that had already been inserted")
+                        p = ax["path"] = _p2
+            if p not in paths and gs and gs.get("ops"):
+                _flat = {it.get("path"): it.get("value")
+                         for it in (gs.get("args") or [])}
+                _all = S.op_specs(T, gs["ops"], _flat)
+                if p in _all and all(S.is_predict(v) for v in vs):
+                    out.append({"kind": "field", "block": blk, "step": i,
+                                "path": p, "values": [str(v).strip() for v in vs],
+                                "why": ax["why"]})
+                    if fixes is not None:
+                        fixes.append(f"mutation.axes[{k}]: {p!r} is a server_state "
+                                     f"field and its values are all predict - taking it in that form")
+                    continue
+            if p not in paths:
+                if p in HEAD_PATHS:
+                    if fixes is not None:
+                        fixes.append(f"mutation.axes[{k}]: it pointed at the COMPOUND head field {p!r}, "
+                                     f"so that axis was dropped - minorversion is set by prog "
+                                     f"and the server does not look at tag")
+                    continue
+                if fixes is not None:
+                    fixes.append(f"mutation.axes[{k}]: it pointed at {p!r}, which is not a seed field "
+                                 f"of {prog}:{proc}, so that axis was dropped (a field taken from the "
+                                 f"response can only be shaken with a predict value)")
+                continue
+            spec = paths[p][0]
+            out.append({"kind": "field", "block": blk, "step": i, "path": p,
+                        "values": [coerce_spec(T, prog, proc, p, spec, v)
+                                   for v in vs],
+                        "why": ax["why"]})
+            continue
+
+        raise S.Bad(f"mutation.axes[{k}]: unknown kind {kind!r}")
+    if not out:
+        raise S.Bad("not one axis that can be sent is left in mutation.axes - "
+                    "a field to shake has to be a seed field of that step (a COMPOUND head field or "
+                    "a field taken from the response cannot be shaken)")
+    return {"why": m.get("why") or "", "axes": out}
+
+
+def _ctl_norm(c):
+    c = dict(c or {})
+    for key, name in (("args", "path"), ("slots", "name")):
+        v = c.get(key)
+        if isinstance(v, list):
+            c[key] = {str((x or {}).get(name)): (x or {}).get("value")
+                      for x in v if isinstance(x, dict) and x.get(name)}
+    return c
+
+
+def assert_oracle_of(g):
+    o = g.get("oracle") or {}
+    c = _ctl_norm(o.get("control"))
+    return [{"kind": "assert", "step": o.get("step"), "field": o.get("field"),
+             "predicate": o.get("predicate"), "spec": o.get("spec"),
+             "control": c}]
+
+
+def probe_oracle_of(g):
+    o = g.get("oracle") or {}
+    return [{"kind": "probe", "attach": o.get("attach"),
+             "read": o.get("read") or [], "when": o.get("when"),
+             "predicate": o.get("predicate"), "spec": o.get("spec"),
+             "control": _ctl_norm(o.get("control"))}]
+
+
+def leak_oracle_of(g):
+    o = g.get("oracle") or {}
+    return [{"kind": "leak", "spec": o.get("spec"), "why": o.get("why"),
+             "control": _ctl_norm(o.get("control"))}]
+
+
+def _op_names(harness, o, step_key, fixes, what):
+    def ops_at(i):
+        return [(x or {}).get("op") for x in
+                ((harness["steps"][i] or {}).get("ops") or [])] \
+            if isinstance(i, int) and 0 <= i < len(harness.get("steps") or []) else []
+
+    i = o.get(step_key)
+    ci = (o.get("control") or {}).get("step", i)
+    n = ASSERT.name_to_index(o, ops_at(i), ops_at(ci))
+    if n:
+        fixes.append(f"turned the op name of the {what} oracle into a number: {n} "
+                     f"(the ops of step {i} are {ops_at(i)}"
+                     + (f", and the control's step {ci} has {ops_at(ci)}" if ci != i else "") + ")")
+    return n
+
+
+def inject_oracle_of(rec, g, sanitizer_fn):
+    o = g.get("oracle") or {}
+    inj = {k: (o.get("inject") or {}).get(k)
+           for k in ("target", "nth", "error", "step")}
+    inj.update({"kind": "inject", "spec": o.get("spec"), "why": o.get("why"),
+                "control": _ctl_norm(o.get("control"))})
+    return sanitizer_fn(rec, g) + [inj]
+
+
+def pick_oracle(rec, g):
+    _k = ((g.get("oracle") or {}).get("kind") or "").strip().lower()
+    if _k == "inject":
+        _g2 = json.loads(json.dumps(g))
+        if (((_g2.get("oracle") or {}).get("sanitizer") or "none").lower()
+                in ("none", "")):
+            _g2["oracle"]["sanitizer"] = "KASAN"
+        return inject_oracle_of(rec, _g2, lambda r, gg: pick_oracle(r, dict(
+            gg, oracle=dict(gg["oracle"], kind="sanitizer"))))
+    if _k == "assert":
+        return assert_oracle_of(g)
+    if _k == "probe":
+        return probe_oracle_of(g)
+    if _k == "leak":
+        return leak_oracle_of(g)
+    want = ((g.get("oracle") or {}).get("sanitizer") or "").strip().upper()
+    have = rec.get("oracle") or []
+    if want not in ("KASAN", "KCSAN", "UBSAN", "KMSAN"):
+        return have
+    keep = [o for o in have
+            if (o.get("match") or "").lstrip().upper().startswith(want)]
+    if keep:
+        return keep
+    fn = (((rec.get("fact") or {}).get("unit") or {}).get("fn") or "").strip()
+    what = {"KCSAN": "data-race", "KMSAN": "uninit-value"}.get(
+        want, "any report")
+    why = ((g.get("oracle") or {}).get("why") or "").strip()
+    m = f"{want}: {what} in {fn or 'the target function'}"
+    if why:
+        m += f" — {why[:160]}"
+    return [{"kind": "sanitizer", "match": m,
+             "control": _ctl_norm(((g or {}).get("oracle") or {}).get("control"))}]
+
+
+FORE_CHAN = {"ca_headerpadsize": 0, "ca_maxrequestsize": 65536,
+             "ca_maxresponsesize": 65536, "ca_maxresponsesize_cached": 0,
+             "ca_maxoperations": 8, "ca_maxrequests": 8, "ca_rdma_ird": []}
+BACK_CHAN = {"ca_headerpadsize": 0, "ca_maxrequestsize": 65536,
+             "ca_maxresponsesize": 65536, "ca_maxresponsesize_cached": 0,
+             "ca_maxoperations": 2, "ca_maxrequests": 1, "ca_rdma_ird": []}
+SEQ_ARGS = {"sa_cachethis": False}
+NEEDS_CLIENTID_40 = ("OP_OPEN", "OP_OPEN_CONFIRM", "OP_OPEN_DOWNGRADE",
+                     "OP_CLOSE", "OP_LOCK", "OP_LOCKU", "OP_LOCKT",
+                     "OP_DELEGRETURN", "OP_RENEW", "OP_RELEASE_LOCKOWNER")
+
+
+def ok_status(T, prog, proc):
+    try:
+        dom = T.result_status(prog, proc)
+    except (xdr.XdrError, KeyError):
+        return None
+    if not dom:
+        return None
+    return min(dom, key=lambda n: dom[n])
+
+
+def wrap_op(prog, proc, entry):
+    if not (str(prog).startswith("nfs4.") and str(proc).upper().startswith("OP_")):
+        return False
+    if entry.get("ops"):
+        return False
+    entry["ops"] = [{"op": str(proc).upper(),
+                     **({"expect": entry["expect"]} if entry.get("expect")
+                        else {})}]
+    for it in entry.get("args") or []:
+        if not str(it.get("path") or "").startswith("ops["):
+            it["path"] = "ops[0]." + str(it.get("path") or "")
+    return True
+
+
+FH_OPS = ("OP_PUTFH", "OP_PUTROOTFH", "OP_PUTPUBFH", "OP_RESTOREFH")
+
+
+def insert_op(gs, at, op, extra, g, blk, i):
+    ops = list(gs.get("ops") or [])
+    gs["ops"] = ops[:at] + [{"op": op, "expect": "NFS4_OK"}] + ops[at:]
+    _ins = g.setdefault("_ops_inserted", {})
+    _ins[f"{blk}:{i}"] = int(_ins.get(f"{blk}:{i}") or 0) + 1
+
+    def shift(pth):
+        q = str(pth or "")
+        if not q.startswith("ops["):
+            return pth
+        try:
+            j = int(q.split("]", 1)[0][len("ops["):])
+        except ValueError:
+            return pth
+        return f"ops[{j + 1}]" + q.split("]", 1)[1] if j >= at else pth
+
+    gs["args"] = [{"path": shift(it.get("path")), "value": it.get("value")}
+                  for it in (gs.get("args") or [])] + \
+                 [{"path": f"ops[{at}].{k}", "value": v}
+                  for k, v in (extra or {}).items()]
+    for ax in ((g.get("mutation") or {}).get("axes") or []):
+        if ax.get("kind") == "field" and ax.get("step") == i and \
+                (ax.get("block") or "steps") == blk:
+            ax["path"] = shift(ax.get("path"))
+    _or = g.get("oracle") or {}
+    if (_or.get("kind") or "") == "assert" and _or.get("step") == i and blk == "steps":
+        import re as _re
+
+        def _in_text(t):
+            return _re.sub(r"ops\[(\d+)\]",
+                           lambda m: f"ops[{int(m.group(1)) + (1 if int(m.group(1)) >= at else 0)}]",
+                           str(t or "")) if t else t
+
+        _or["field"] = _in_text(_or.get("field"))
+        _or["predicate"] = _in_text(_or.get("predicate"))
+        _c = _or.get("control") or {}
+        if (_c.get("args") or {}) and _c.get("step", _or.get("step")) == i:
+            _a = _c["args"]
+            _c["args"] = ([{"path": shift((x or {}).get("path")),
+                            "value": (x or {}).get("value")}
+                           for x in _a if isinstance(x, dict)]
+                          if isinstance(_a, list)
+                          else {shift(k): v for k, v in _a.items()})
+
+
+def _one_fs(gs):
+    for it in gs.get("args") or []:
+        if str(it.get("path") or "").endswith("rca_one_fs"):
+            v = it.get("value")
+            return v is True or str(v).strip().lower() in ("true", "1")
+    return False
+
+
+def add_session_ops(T, items, g, fixes):
+    for blk, i, prog, gs in items:
+        ops = gs.get("ops") or []
+        if not ops:
+            continue
+        first = (ops[0] or {}).get("op")
+        if S.nfs4_minor(prog or "") >= 1 and first and first != "OP_SEQUENCE" \
+                and not T.op_first_allowed(first):
+            insert_op(gs, 0, "OP_SEQUENCE", SEQ_ARGS, g, blk, i)
+            fixes.append(f"{blk}[{i}]: the first op is {first}, so OP_SEQUENCE was put in front "
+                         f"(a COMPOUND of 4.1+ only runs inside a session)")
+        names = [(o or {}).get("op") for o in (gs.get("ops") or [])]
+        need_fh = [n for n in names if n and T.op_needs_fh(n)]
+        if "OP_RECLAIM_COMPLETE" in names and _one_fs(gs):
+            need_fh.append("OP_RECLAIM_COMPLETE")
+        if not any(n in FH_OPS for n in names) and need_fh:
+            at = 1 if names[:1] == ["OP_SEQUENCE"] else 0
+            insert_op(gs, at, "OP_PUTFH", None, g, blk, i)
+            need = need_fh[0]
+            fixes.append(f"{blk}[{i}]: {need} needs a current handle but no op in front "
+                         f"puts one up, so OP_PUTFH was put at ops[{at}] "
+                         f"(the handle is filled by the runner)")
+
+
+def _cstep(prog, as_, conn, ops):
+    return {"prog": prog, "proc": "COMPOUND", "as": as_, "conn": conn,
+            "expect": "NFS4_OK",
+            "ops": [{"op": o, "expect": "NFS4_OK"} for o in ops]}
+
+
+def session_steps(prog, as_, conn, cid, slot=None, reclaim=True):
+    if S.nfs4_minor(prog) >= 1:
+        hs = [_cstep(prog, as_, conn, ["OP_EXCHANGE_ID"]),
+              _cstep(prog, as_, conn, ["OP_CREATE_SESSION"])]
+        if reclaim:
+            hs.append(_cstep(prog, as_, conn,
+                             ["OP_SEQUENCE", "OP_RECLAIM_COMPLETE"]))
+        ss = [{"args": {"ops[0].eia_clientowner.co_ownerid":
+                            f"h-{cid}".encode().hex(),
+                        "ops[0].eia_flags": 0,
+                        "ops[0].eia_state_protect.spa_how": "SP4_NONE",
+                        "ops[0].eia_client_impl_id": []}},
+              {"args": dict({"ops[0].csa_flags": 2,
+                             "ops[0].csa_cb_program": 0x40000000,
+                             "ops[0].csa_sec_parms": []},
+                            **{f"ops[0].csa_fore_chan_attrs.{k}": v
+                               for k, v in FORE_CHAN.items()},
+                            **{f"ops[0].csa_back_chan_attrs.{k}": v
+                               for k, v in BACK_CHAN.items()})},
+              {"args": dict({f"ops[0].{k}": v for k, v in SEQ_ARGS.items()},
+                            **{"ops[1].rca_one_fs": False})}]
+        return hs, ss[:len(hs)]
+    hs = [_cstep(prog, as_, conn, ["OP_SETCLIENTID"]),
+          _cstep(prog, as_, conn, ["OP_SETCLIENTID_CONFIRM"])]
+    ss = [{"args": {
+                    "ops[0].client.id": "$" + str(slot),
+                    "ops[0].callback.cb_program": 0,
+                    "ops[0].callback.cb_location.na_r_netid": "tcp",
+                    "ops[0].callback.cb_location.na_r_addr": "0.0.0.0.0.0",
+                    "ops[0].callback_ident": 0}},
+          {"args": {}}]
+    return hs, ss
+
+
+GRACE_OPS = ("OP_OPEN", "OP_LOCK", "OP_LOCKT", "OP_LOCKU")
+
+
+def insert_steps(harness, sd, pos, hs, ss):
+    k = len(hs)
+    steps = harness.get("steps") or []
+    _lab = str((steps[pos].get("overlap") if pos < len(steps) else "") or "")
+    if _lab:
+        _ix = [i for i, s0 in enumerate(steps) if str(s0.get("overlap") or "") == _lab]
+        if _ix and min(_ix) < pos <= max(_ix):
+            harness["notes"] = (harness.get("notes") or []) + [
+                f"moved the {len(hs)} steps to insert in front of the overlap {_lab!r} group (steps[{min(_ix)}]) "
+                f"- inserting into the middle of a group breaks it up and it is not sent together"]
+            pos = min(_ix)
+    harness["steps"] = steps[:pos] + hs + steps[pos:]
+    ssteps = sd.get("steps") or []
+    sd["steps"] = ssteps[:pos] + ss + ssteps[pos:]
+
+    def sh(x):
+        return x + k if isinstance(x, int) and x >= pos else x
+
+    harness["oracle_steps"] = [sh(x) for x in (harness.get("oracle_steps") or [])]
+    for _o in (harness.get("oracle") or []):
+        if (_o.get("kind") or "") == "inject":
+            _o["step"] = sh(_o.get("step"))
+        if (_o.get("kind") or "") == "probe":
+            _o["when"] = sh(_o.get("when"))
+            _c2 = _o.get("control") or {}
+            if isinstance(_c2.get("step"), int):
+                _c2["step"] = sh(_c2["step"])
+        if (_o.get("kind") or "") == "assert":
+            _o["step"] = sh(_o.get("step"))
+            _c = _o.get("control") or {}
+            if isinstance(_c.get("step"), int):
+                _c["step"] = sh(_c["step"])
+    for ax in ((harness.get("mutation") or {}).get("axes") or []):
+        if (ax.get("block") or "steps") == "steps":
+            ax["step"] = sh(ax.get("step"))
+    for rb in harness.get("repeat_blocks") or []:
+        rb["from"], rb["to"] = sh(rb["from"]), sh(rb["to"])
+    for c in harness.get("contend") or []:
+        c["at"] = sh(c.get("at"))
+
+
+def add_reclaim(T, harness, sd, fixes):
+    steps = harness.get("steps") or []
+    ops_at = [[o.get("op") for o in (st.get("ops") or [])] for st in steps]
+    if any("OP_RECLAIM_COMPLETE" in o for o in ops_at):
+        return
+    cs = next((i for i, o in enumerate(ops_at) if "OP_CREATE_SESSION" in o), None)
+    grace = next((i for i, o in enumerate(ops_at)
+                  if set(o) & set(GRACE_OPS)), None)
+    if cs is None or grace is None or grace <= cs:
+        return
+    st = steps[cs]
+    hs = [_cstep(st.get("prog"), st.get("as"), st.get("conn"),
+                 ["OP_SEQUENCE", "OP_RECLAIM_COMPLETE"])]
+    ss = [{"args": dict({f"ops[0].{k}": v for k, v in SEQ_ARGS.items()},
+                        **{"ops[1].rca_one_fs": False})}]
+    insert_steps(harness, sd, cs + 1, hs, ss)
+    fixes.append(f"inserted SEQUENCE+RECLAIM_COMPLETE at steps[{cs + 1}] - "
+                 f"without it, sending {ops_at[grace]} has the server refuse it with "
+                 f"NFS4ERR_GRACE (the later step numbers were pushed by 1)")
+    harness["steps_changed"] = list(harness.get("steps_changed") or []) + \
+        ["inserted a RECLAIM_COMPLETE step (grace)"]
+
+
+def needs_open_stateid(T, op):
+    if op in ("OP_OPEN", "OP_SEQUENCE"):
+        return False
+    try:
+        at = T.op_arg_type(op)
+        if isinstance(at, (tuple, list)):
+            at = at[1] if len(at) > 1 else None
+        if not at:
+            return False
+        return any("stateid" in (lf.get("path") or "")
+                   for lf in T.op_leaves(at))
+    except (xdr.XdrError, KeyError, TypeError):
+        return False
+
+
+def add_open(T, harness, sd, fixes):
+    steps = harness.get("steps") or []
+    ops_at = [[(o or {}).get("op") for o in (st.get("ops") or [])]
+              for st in steps]
+    opened = next((i for i, o in enumerate(ops_at) if "OP_OPEN" in o), None)
+    need = next((i for i, o in enumerate(ops_at)
+                 if any(x and needs_open_stateid(T, x) for x in o)), None)
+    if need is None or (opened is not None and opened <= need):
+        return
+    st = steps[need]
+    if S.nfs4_minor(st.get("prog") or "") < 1:
+        return
+    sess = next((i for i, o in enumerate(ops_at)
+                 if "OP_CREATE_SESSION" in o), None)
+    if sess is None or sess >= need:
+        return
+    slot = (sorted(harness.get("slots") or []) or [None])[0]
+    if slot is None:
+        slot = "open_owner"
+        harness["slots"] = list(harness.get("slots") or []) + [slot]
+        sd.setdefault("slots", {})[slot] = slot.encode().hex()
+    hs = [_cstep(st.get("prog"), st.get("as"), st.get("conn"),
+                 ["OP_SEQUENCE", "OP_PUTFH", "OP_OPEN"])]
+    ss = [{"args": dict({f"ops[0].{k}": v for k, v in SEQ_ARGS.items()},
+                        **{"ops[2].share_access": 3,
+                           "ops[2].share_deny": 0,
+                           "ops[2].openhow.opentype": "OPEN4_NOCREATE",
+                           "ops[2].claim.claim": "CLAIM_FH",
+                           "ops[2].owner.owner": "$" + slot})}]
+    insert_steps(harness, sd, need, hs, ss)
+    hit = sorted({x for x in ops_at[need] if x and needs_open_stateid(T, x)})
+    fixes.append(f"put a SEQUENCE+PUTFH+OPEN(CLAIM_FH) step in front of steps[{need}] "
+                 f"- {hit} uses the stateid an OPEN gives and there was no OPEN "
+                 f"in front (the later step numbers were pushed by 1)")
+    harness["steps_changed"] = list(harness.get("steps_changed") or []) + \
+        [f"inserted an OPEN step (the stateid of {hit})"]
+
+
+def add_fh_identity(harness, fixes):
+    ids = list(harness.get("identity") or [])
+    if any((i or {}).get("src") == "in_export" for i in ids):
+        return
+    ids.append({"name": "fh_owner",
+                "caller_name": LAB.get("caller_name") or "nfs-client",
+                "src": "in_export", "port": "privileged"})
+    harness["identity"] = ids
+    fixes.append("there was no identity to take a handle (src=in_export), so fh_owner was put in - "
+                 "MOUNT only gives a handle inside the export (the sending steps are unchanged)")
+
+
+def add_session(T, harness, sd, fixes):
+    steps = harness.get("steps") or []
+    have = {o.get("op") for st in steps for o in (st.get("ops") or [])}
+    tgt = None
+    for st in steps:
+        if not st.get("ops"):
+            continue
+        minor = S.nfs4_minor(st.get("prog") or "")
+        if minor >= 1 and "OP_CREATE_SESSION" not in have:
+            tgt = st
+            break
+        if minor == 0 and "OP_SETCLIENTID" not in have and \
+                any(o.get("op") in NEEDS_CLIENTID_40 for o in st["ops"]):
+            tgt = st
+            break
+    if tgt is None:
+        return
+    rc_here = any("OP_RECLAIM_COMPLETE" in [(o or {}).get("op")
+                                            for o in (st.get("ops") or [])]
+                  and st.get("conn") == tgt.get("conn") for st in steps)
+    slot = None
+    if S.nfs4_minor(tgt.get("prog") or "") == 0:
+        slot = (sorted(harness.get("slots") or []) or [None])[0]
+        if slot is None:
+            slot = "session_owner"
+            harness["slots"] = list(harness.get("slots") or []) + [slot]
+            sd.setdefault("slots", {})[slot] = slot.encode().hex()
+    hs, ss = session_steps(tgt.get("prog"), tgt.get("as"), tgt.get("conn"),
+                           harness.get("cand_id") or "x", slot,
+                           reclaim=not rc_here)
+    insert_steps(harness, sd, 0, hs, ss)
+    k = len(hs)
+    what = ("EXCHANGE_ID→CREATE_SESSION→SEQUENCE+RECLAIM_COMPLETE" if k == 3
+            else "EXCHANGE_ID->CREATE_SESSION (the generated output wrote RECLAIM_COMPLETE)"
+            if S.nfs4_minor(tgt.get("prog") or "") >= 1
+            else "SETCLIENTID→SETCLIENTID_CONFIRM")
+    fixes.append(f"put the {k} session-setup steps ({what}) in front - the later step numbers were "
+                 f"pushed by {k} (oracle_steps, the mutation axes, repeat_blocks and contend included)")
+    harness["steps_changed"] = list(harness.get("steps_changed") or []) + \
+        [f"put {k} session-setup steps in front ({what})"]
+
+
+def move_step(harness, sd, frm, to, fixes, why=""):
+    st = list(harness.get("steps") or [])
+    ss = list(sd.get("steps") or [])
+    n = len(st)
+    if not (0 <= frm < n) or not (0 <= to < n) or frm == to or len(ss) != n:
+        return False
+    order = [i for i in range(n) if i != frm]
+    order.insert(to if to < frm else to, frm)
+    m = {old_i: new_i for new_i, old_i in enumerate(order)}
+    harness["steps"] = [st[i] for i in order]
+    sd["steps"] = [ss[i] for i in order]
+
+    def mv(x):
+        return m.get(x, x) if isinstance(x, int) else x
+
+    harness["oracle_steps"] = sorted(
+        mv(x) for x in (harness.get("oracle_steps") or []))
+    for _o in (harness.get("oracle") or []):
+        for _k in ("step", "when"):
+            if isinstance(_o.get(_k), int):
+                _o[_k] = mv(_o[_k])
+        _c = _o.get("control") or {}
+        if isinstance(_c.get("step"), int):
+            _c["step"] = mv(_c["step"])
+    for ax in ((harness.get("mutation") or {}).get("axes") or []):
+        if (ax.get("block") or "steps") == "steps" and isinstance(ax.get("step"), int):
+            ax["step"] = mv(ax["step"])
+    for rb in harness.get("repeat_blocks") or []:
+        _f, _t = mv(rb.get("from")), mv(rb.get("to"))
+        rb["from"], rb["to"] = min(_f, _t), max(_f, _t)
+    for c in harness.get("contend") or []:
+        if isinstance(c.get("at"), int):
+            c["at"] = mv(c["at"])
+    if fixes is not None:
+        fixes.append(f"moved steps[{frm}] to steps[{to}] - {why}c)")
+    return True
+
+
+def unwedge_overlap(harness, sd, fixes):
+    for _ in range(8):
+        st = harness.get("steps") or []
+        by = {}
+        for i, s0 in enumerate(st):
+            if s0.get("overlap"):
+                by.setdefault(s0["overlap"], []).append(i)
+        moved = False
+        for lab, ix in by.items():
+            if len(ix) < 2:
+                continue
+            mid = [j for j in range(min(ix), max(ix))
+                   if j not in ix and (st[j].get("action") or "").strip()]
+            if not mid:
+                continue
+            if move_step(harness, sd, mid[0], max(ix), fixes,
+                         why=f"it is a connection-action step in the middle of the overlap {lab!r} group - "
+                             f"an action step cannot be sent together, so the group breaks up"):
+                moved = True
+                break
+        if not moved:
+            return
+
+
+def fill_teardown_block(T, R, harness, sd, fixes):
+    ok_procs, ok_ops = set(), set()
+    for key in (R.get("teardown_ok") or {}).get("procs") or []:
+        try:
+            ok_procs.add(S.canon(T, key))
+        except Exception:
+            ok_procs.add(key)
+    ok_ops = set((R.get("teardown_ok") or {}).get("ops") or [])
+    wipe = {}
+    for key in (R.get("clears_host_state") or {}).get("procs") or []:
+        if ":" in key:
+            wipe[key.split(":", 1)[0]] = key
+    tds = list(harness.get("teardown") or [])
+    sds = list(sd.get("teardown") or [])
+    keep_h, keep_s, dropped = [], [], []
+    for i, td in enumerate(tds):
+        key = f"{td.get('prog')}:{td.get('proc')}"
+        try:
+            kc = S.canon(T, key)
+        except Exception:
+            kc = key
+        _ops = {str(o.get("op")) for o in (td.get("ops") or [])}
+        if kc in ok_procs or (_ops & ok_ops):
+            keep_h.append(td)
+            keep_s.append(sds[i] if i < len(sds) else {"args": {}})
+        else:
+            dropped.append(key + ("+" + ",".join(sorted(_ops)) if _ops else ""))
+    def _slotvals(entries):
+        out = set()
+        for e in entries or []:
+            for v in (e.get("args") or {}).values():
+                if isinstance(v, str) and v.startswith("$"):
+                    out.add(v)
+        return out
+
+    if not (_slotvals(sd.get("steps")) - _slotvals(keep_s)):
+        if dropped:
+            harness["teardown"] = keep_h
+            sd["teardown"] = keep_s
+            fixes.append("took a step that is not a cleanup procedure out of teardown "
+                         + " · ".join(dropped) + "")
+        return
+    used = {}
+    for st in harness.get("steps") or []:
+        if st.get("as") and st.get("conn"):
+            used.setdefault(st["as"], (st.get("prog"), st.get("conn")))
+    added = []
+    for host, (prog, conn) in used.items():
+        progs = {str(s.get("prog")) for s in (harness.get("steps") or [])
+                 if s.get("as") == host and s.get("prog")}
+        has_wipe = any(t.get("as") == host
+                       and (f"{t.get('prog')}:{t.get('proc')}" in wipe.values()
+                            or (ok_ops & {str(o.get("op"))
+                                          for o in (t.get("ops") or [])}))
+                       for t in keep_h)
+        if has_wipe:
+            continue
+        _nlm = sorted(p for p in progs if str(p).startswith("nlm") and p in wipe)
+        _v4 = sorted(p for p in progs if str(p).startswith("nfs4.")
+                     and p not in ("nfs4.0",) and not str(p).endswith("-cb"))
+        if _nlm:
+            _k = wipe[_nlm[-1]]
+            keep_h.append({"prog": _k.split(":", 1)[0], "proc": _k.split(":", 1)[1],
+                           "as": host, "conn": conn})
+            keep_s.append({"args": {"state": 0}})
+            added.append(f"{_k}(as {host})")
+        elif _v4 and "OP_DESTROY_CLIENTID" in ok_ops:
+            keep_h.append({"prog": _v4[-1], "proc": "COMPOUND", "as": host,
+                           "conn": conn, "ops": [{"op": "OP_DESTROY_CLIENTID"}]})
+            keep_s.append({"args": {}})
+            added.append(f"{_v4[-1]}:OP_DESTROY_CLIENTID(as {host})")
+    if dropped or added:
+        harness["teardown"] = keep_h
+        sd["teardown"] = keep_s
+        if dropped:
+            fixes.append("took a step that is not a cleanup procedure out of teardown "
+                         + " · ".join(dropped) + "")
+        if added:
+            fixes.append("appended the declared 'clear everything' to teardown "
+                         + " · ".join(added) + " - leaving the state of the identities "
+                         "steps used contaminates the next variant of the same boot)")
+
+
+def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
+    h = rec["hypothesis"]
+    trig = [s for s in (h.get("trigger") or []) if s.get("how") == "rpc"]
+    dropped_local = [s for s in (h.get("trigger") or []) if s.get("how") != "rpc"]
+    gsteps = g.get("steps") or []
+    if not gsteps:
+        raise S.Bad("steps is empty - there is not one RPC to send")
+    del _FIX[:]
+    check_contention(rec, g)
+    check_overlap_binds(g)
+    eff = []
+    wrapped = []
+    fixes = list(_FIX)
+    for i, gs in enumerate(gsteps):
+        t = trig[i] if i < len(trig) else {}
+        act = (gs.get("action") or "").strip()
+        prog = (gs.get("prog") or "").strip() or t.get("prog")
+        proc = (gs.get("proc") or "").strip() or t.get("proc")
+        if act:
+            if act not in S.CONN_ACTIONS:
+                raise S.Bad(f"steps[{i}]: unknown connection action {act!r} "
+                            f"(the ones it knows are {list(S.CONN_ACTIONS)})")
+            eff.append({"prog": prog, "proc": None, "action": act})
+            continue
+        if not prog or not proc:
+            raise S.Bad(f"steps[{i}]: prog and proc are missing - the record's trigger did not write "
+                        f"that either, so you have to write which RPC it is")
+        if wrap_op(prog, proc, gs):
+            for ax in ((g.get("mutation") or {}).get("axes") or []):
+                if ax.get("kind") == "field" and ax.get("step") == i and \
+                        (ax.get("block") or "steps") == "steps" and \
+                        not str(ax.get("path") or "").startswith("ops["):
+                    ax["path"] = "ops[0]." + str(ax.get("path") or "")
+            wrapped.append(f"steps[{i}] {prog}:{proc} → COMPOUND ops=[{proc.upper()}]")
+            proc = "COMPOUND"
+        if not str(gs.get("expect") or "").strip():
+            _ok = ok_status(T, prog, proc)
+            if _ok:
+                gs["expect"] = _ok
+                fixes.append(f"steps[{i}]: `expect` was missing, so {_ok} (no rpc error) was taken "
+                             f"as the default - if another status is expected, the generated output has to write it")
+        eff.append({"prog": prog, "proc": proc})
+    for i, gs in enumerate(gsteps):
+        if eff[i].get("action"):
+            if gs.get("ops") or (gs.get("args") or []):
+                raise S.Bad(f"steps[{i}]: a connection-action step carries no ops or args")
+            continue
+        if gs.get("ops") and eff[i]["proc"] != "COMPOUND":
+            raise S.Bad(f"steps[{i}]: if it carries `ops`, proc has to be COMPOUND "
+                        f"(got {eff[i]['prog']}:{eff[i]['proc']}). The OP_* of NFSv4 "
+                        f"are **operations inside a COMPOUND** - set the step's proc to "
+                        f"COMPOUND and put that op in ops")
+        if eff[i]["proc"] == "COMPOUND" and not gs.get("ops"):
+            raise S.Bad(f"steps[{i}]: it is COMPOUND but has no `ops` - an empty COMPOUND has "
+                        f"nothing to send")
+    steps_changed = [
+        f"steps[{i}] {trig[i].get('prog')}:{trig[i].get('proc')} → "
+        + (f"<{e['action']}> {e['prog'] or ''}".strip() if e.get("action")
+           else f"{e['prog']}:{e['proc']}")
+        for i, e in enumerate(eff)
+        if i < len(trig) and (e.get("action") or
+                              (e["prog"], e["proc"]) != (trig[i].get("prog"),
+                                                         trig[i].get("proc")))]
+    if len(eff) != len(trig):
+        steps_changed.append(f"steps {len(trig)} -> {len(eff)}")
+    for _blk in ("teardown", "contend"):
+        for i, t in enumerate(g.get(_blk) or []):
+            if wrap_op(t.get("prog"), t.get("proc"), t):
+                wrapped.append(f"{_blk}[{i}] {t.get('prog')}:{t.get('proc')} → "
+                               f"COMPOUND ops=[{str(t.get('proc')).upper()}]")
+                t["proc"] = "COMPOUND"
+    if wrapped:
+        fixes += wrapped
+        steps_changed += wrapped
+    add_session_ops(T, [("steps", i, e.get("prog"), gs)
+                        for i, (e, gs) in enumerate(zip(eff, gsteps))]
+                    + [(b, i, t.get("prog"), t)
+                       for b in ("teardown", "contend")
+                       for i, t in enumerate(g.get(b) or [])], g, fixes)
+    mut_at = {}
+    for ax in ((g.get("mutation") or {}).get("axes") or []):
+        if ax.get("kind") == "field" and isinstance(ax.get("step"), int):
+            mut_at.setdefault((ax.get("block") or "steps", ax["step"]),
+                              set()).add(ax.get("path"))
+    slots = list(g.get("slots") or [])
+    sd_steps = []
+    for i, (t, gs) in enumerate(zip(eff, gsteps)):
+        if t.get("action"):
+            sd_steps.append({"args": {}})
+            continue
+        args = fix_args(T, R, t.get("prog"), t.get("proc"), gs.get("args"),
+                        gs.get("ops"), slots,
+                        mut_at.get(("steps", i)) or set(), f"steps[{i}]", fixes,
+                        rec["cand_id"], ident=gs.get("as"))
+        gs["args"] = [{"path": k, "value": v} for k, v in args.items()]
+        sd_steps.append({"args": args})
+
+    def mk_step(t, s):
+        if t.get("action"):
+            out = {"action": t["action"], "as": s.get("as"),
+                   "conn": s.get("conn")}
+            if t.get("prog"):
+                out["prog"] = t["prog"]
+            if s.get("repeat") and int(s["repeat"]) > 1:
+                out["repeat"] = int(s["repeat"])
+            if t["action"] == "wait":
+                out["repeat"] = max(1, int(s.get("repeat") or 1))
+            return out
+        out = {"prog": t.get("prog"), "proc": t.get("proc"),
+               "as": s.get("as"), "conn": s.get("conn")}
+        if s.get("auth") and s["auth"] != "sys":
+            out["auth"] = s["auth"]
+            if s.get("gss_token"):
+                out["gss_token"] = s["gss_token"]
+        if s.get("expect"):
+            out["expect"] = s["expect"]
+        if s.get("overlap"):
+            out["overlap"] = s["overlap"]
+        if s.get("repeat") and int(s["repeat"]) > 1:
+            out["repeat"] = int(s["repeat"])
+        if s.get("ops"):
+            out["ops"] = [{"op": o.get("op"),
+                           **({"expect": o["expect"]} if o.get("expect") else {})}
+                          for o in s["ops"]]
+        return out
+
+    harness = {
+        "cand_id": rec["cand_id"],
+        "class": h.get("class"),
+        "run": {"builder": (rec.get("run") or {}).get("builder"),
+                "map_version": (rec.get("fact") or {}).get("map_version"),
+                "fact": (rec.get("fact") or None),
+                "from": str(src) if src else None,
+                **PROV.stamp()},
+        "target": h.get("location"),
+        "gate": (rec.get("fact") or {}).get("gate"),
+        "reach_targets": reach_targets(h, byfn or {}, rows or [], undriv),
+        "oracle": pick_oracle(rec, g),
+        "needs": {"export": LAB["export"], "file": LAB["file"], "fh": g["fh"],
+                  "auth": LAB["auth"]},
+        "identity": g.get("identity") or [],
+        "slots": list(slots),
+        "mutation": check_mutation(g, T, R, eff, fixes),
+        **({"trigger_dropped": [{"how": s.get("how"), "path": s.get("path"),
+                                 "note": s.get("note")} for s in dropped_local]}
+           if dropped_local else {}),
+        **({"steps_changed": steps_changed} if steps_changed else {}),
+        "steps": [mk_step(t, s) for t, s in zip(eff, gsteps)],
+        "teardown": [{"prog": t.get("prog"), "proc": t.get("proc"),
+                      "as": t.get("as"), "conn": t.get("conn"),
+                      **({"ops": [{"op": o.get("op")} for o in t["ops"]]}
+                         if t.get("ops") else {})}
+                     for t in (g.get("teardown") or [])],
+        "oracle_steps": check_oracle_steps(g, eff),
+        "repeat_blocks": [{"from": int(rb["from"]), "to": int(rb["to"]),
+                           "times": int(rb["times"]), "why": rb.get("why")}
+                          for rb in (g.get("repeat_blocks") or [])],
+        "contend": [{"prog": c.get("prog"), "proc": c.get("proc"),
+                     "as": c.get("as"), "conn": c.get("conn"),
+                     "at": int(c.get("at")) if str(c.get("at", "")).strip() != "" else None,
+                     "why": c.get("why"),
+                     **({"expect": c["expect"]} if c.get("expect") else {}),
+                     **({"repeat": int(c["repeat"])}
+                        if c.get("repeat") and int(c["repeat"]) > 1 else {}),
+                     **({"ops": [{"op": o.get("op")} for o in c["ops"]]}
+                        if c.get("ops") else {})}
+                    for c in (g.get("contend") or [])],
+    }
+    sd = {
+        "cand_id": rec["cand_id"],
+        "slots": {},
+        "steps": sd_steps,
+        "teardown": [],
+        "contend": [{"args": fix_args(T, R, c.get("prog"), c.get("proc"),
+                                      c.get("args"), c.get("ops"), slots,
+                                      mut_at.get(("contend", i)) or set(),
+                                      f"contend[{i}]", fixes, rec["cand_id"],
+                                      ident=c.get("as"))}
+                    for i, c in enumerate(g.get("contend") or [])],
+    }
+
+    def sync_slots():
+        harness["slots"] = list(dict.fromkeys(list(harness.get("slots") or [])
+                                              + slots))
+        sd["slots"] = {n: n.encode().hex() for n in harness["slots"]}
+
+    sync_slots()
+    add_session(T, harness, sd, fixes)
+    add_open(T, harness, sd, fixes)
+    add_reclaim(T, harness, sd, fixes)
+    add_fh_identity(harness, fixes)
+    derived = []
+    for i, t in enumerate(g.get("teardown") or []):
+        a = fix_args(T, R, t.get("prog"), t.get("proc"), t.get("args"),
+                     t.get("ops"), slots,
+                     mut_at.get(("teardown", i)) or set(), f"teardown[{i}]", fixes,
+                     rec["cand_id"], ident=t.get("as"))
+        if not t.get("ops"):
+            fill_teardown(T, R, t.get("prog"), t.get("proc"), a,
+                          [st["args"] for st in sd["steps"]], derived,
+                          f"teardown[{i}]")
+        sd["teardown"].append({"args": a})
+    if derived:
+        sd["derived"] = derived
+    unwedge_overlap(harness, sd, fixes)
+    fill_teardown_block(T, R, harness, sd, fixes)
+    sync_slots()
+    if ASSERT.specs_of(harness):
+        for _o in ASSERT.specs_of(harness):
+            _n = _op_names(harness, _o, "step", fixes, "assert")
+        _st = sorted({o["step"] for o in ASSERT.specs_of(harness)
+                      if isinstance(o.get("step"), int)})
+        _add = [x for x in _st if x not in (harness.get("oracle_steps") or [])]
+        if _add:
+            harness["oracle_steps"] = sorted((harness.get("oracle_steps") or [])
+                                             + _add)
+            fixes.append(f"put step {_add} of the assert oracle into oracle_steps - "
+                         f"that step's response is what the oracle looks at and has to be left "
+                         f"out of the path check")
+        bad = ASSERT.check_spec(harness)
+        if bad:
+            raise S.Bad("a machine cannot judge the response assertion specification: " + " · ".join(bad))
+    for _o in PROBE.specs_of(harness):
+        _op_names(harness, _o, "when", fixes, "probe")
+    if PROBE.specs_of(harness):
+        bad = PROBE.check_spec(harness)
+        if bad:
+            raise S.Bad("a machine cannot judge the state observation specification: " + " · ".join(bad))
+    if INJECT.specs_of(harness):
+        for _o in INJECT.specs_of(harness):
+            if isinstance(_o.get("step"), int):
+                pass
+        bad = INJECT.check_spec(harness)
+        if bad:
+            raise S.Bad("a machine cannot set up the fault injection specification: " + " · ".join(bad))
+    if not (harness.get("reach_targets") or []):
+        raise S.Bad("reach_targets is missing - which function the defect is in cannot be told. "
+                    "S4's verdict could not count a 'target', so it is not accepted")
+    _ctl = ASSERT.controls_of(harness)
+    _absent = list(ASSERT.control_absent(harness))
+    for _c in _absent:
+        _c.setdefault("mode", "cannot")
+    if _ctl:
+        _cs, _what = ASSERT.control_seed(harness, sd)
+        _a = json.dumps({k: v for k, v in _cs.items() if k != "_control"},
+                        sort_keys=True, ensure_ascii=False)
+        _b = json.dumps(sd, sort_keys=True, ensure_ascii=False)
+        if _a == _b:
+            _absent.append({"kind": "·".join(sorted({str(o.get("kind"))
+                                                     for o in _ctl})),
+                            "mode": "invalid",
+                            "why": ("the control variant is byte for byte the same as the trigger seed "
+                                    "(what was changed: "
+                                    + (" · ".join(_what)[:160] or "nothing") + ")")})
+            for _o in (harness.get("oracle") or []):
+                if _o.get("control"):
+                    _o["control"] = {"cannot": ": it was byte for byte the same as the trigger, so it "
+                                               "was dropped"}
+            _ctl = []
+        else:
+            harness["control_declared"] = {"kinds": sorted({o.get("kind")
+                                                            for o in _ctl}),
+                                           "changes": _what}
+    if not _ctl and not _absent:
+        _absent = [{"kind": "·".join(sorted({str(o.get("kind"))
+                                             for o in (harness.get("oracle")
+                                                       or [])})) or "none",
+                    "mode": "silent",
+                    "why": "the generation did not write a control"}]
+    if _absent:
+        harness["control_absent"] = _absent
+    if PROBE.specs_of(harness, "leak"):
+        if not (harness.get("reach_targets") or []):
+            raise S.Bad("it is a leak oracle but reach_targets is missing - which function the leak "
+                        "goes through cannot be told")
+        if not str((PROBE.specs_of(harness, "leak")[0]).get("spec") or "").strip():
+            raise S.Bad("the leak oracle has no basis (spec) - which allocation is not freed, and why, "
+                        "has to be written")
+    if fixes:
+        harness["notes"] = (harness.get("notes") or []) + fixes
+    return harness, sd
+
+
+def _other_rows(path, recs):
+    out = []
+    try:
+        for l in pathlib.Path(path).read_text().splitlines():
+            if not l.strip():
+                continue
+            try:
+                r = json.loads(l)
+            except ValueError:
+                continue
+            if r.get("cand_id") not in recs:
+                out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def _call_meta(gf):
+    q = pathlib.Path(gf).parent / "call" / pathlib.Path(gf).name
+    try:
+        return json.loads(q.read_text())
+    except Exception:
+        return None
+
+
+def _retire(root, cid, why):
+    import datetime as _dt
+    ts = _dt.datetime.now().astimezone().strftime("%Y%m%dT%H%M%SZ")
+    adir = root / "harness" / "attempts"
+    adir.mkdir(parents=True, exist_ok=True)
+    hp = root / "harness" / f"{cid}.json"
+    if hp.exists():
+        hp.replace(adir / f"{cid}.{ts}.{why}.json")
+    sp = root / "seeds" / cid
+    if sp.is_dir():
+        dst = adir / f"{cid}.{ts}.{why}.seeds"
+        try:
+            sp.replace(dst)
+        except OSError:
+            shutil.move(str(sp), str(dst))
+
+
+def main(argv):
+    import datetime
+    import shutil
+    if len(argv) < 4:
+        sys.exit("usage: build_harness.py FOR_S2.jsonl GEN_DIR OUT_ROOT")
+    src, gdir, root = pathlib.Path(argv[1]), pathlib.Path(argv[2]), pathlib.Path(argv[3])
+    T, R = S.load()
+    byfn, rows = load_surface()
+    undriv = load_async()
+    if not rows:
+        print(f"  !! {SURFACE} is missing - reach_targets cannot be filled", file=sys.stderr)
+    recs = {}
+    for l in src.read_text().splitlines():
+        if l.strip():
+            r = json.loads(l)
+            recs[r["cand_id"]] = r
+    _CAND = re.compile(r"^(?:[A-Za-z0-9]+-)?c\d+\.json$")
+    made, failed, parked = [], [], []
+    kept_pinned = []
+    _skip_norec = []
+    for gf in sorted(gdir.glob("*.json")):
+        if not _CAND.match(gf.name):
+            continue
+        cid = gf.stem
+        try:
+            g = json.loads(gf.read_text())
+            cid = g.get("cand_id") or gf.stem
+            rec = recs.get(cid)
+            if rec is None:
+                _skip_norec.append(cid)
+                continue
+            _or = g.get("oracle") or {}
+            _kind = (_or.get("kind") or "sanitizer").strip().lower()
+            if _kind == "none":
+                _w5 = _or.get("no_oracle_why") or {}
+                _miss = [k for k in NOOR.KINDS
+                         if not str(_w5.get(k) or "").strip()]
+                if _miss:
+                    raise S.Bad(
+                        f"oracle.kind=none but a refusal reason is empty: "
+                        f"{', '.join(_miss)}. For each of the five kinds (sanitizer · assert · probe · "
+                        f"leak · inject), write **one line on why it does not work** "
+                        f"in `oracle.no_oracle_why` - a machine compares that reason with "
+                        f"the lab measurements")
+                _con = NOOR.check(rec, _w5, T, os.environ.get("KERNEL", "kasan"))
+                if _con:
+                    raise S.Bad(
+                        "the reason for oracle.kind=none **disagrees with the lab measurements** - "
+                        + " / ".join(f"[{c['kind']}] written: {c['claim']} -> "
+                                     f"measured: {c['fact']} ({c['why']})"
+                                     for c in _con)
+                        + ". Look at the kinds that disagree again, and if one can be used, write it "
+                          "as that oracle. If it still does not work, write **a reason that does not "
+                          "argue with the measurements**")
+            _san = (_or.get("sanitizer") or "").strip().lower()
+            _owhy = (_or.get("why") or "")[:400] or "no reason was written"
+            if _kind == "none" or (_kind == "sanitizer" and _san == "none"):
+                parked.append({
+                    "cand_id": cid,
+                    "class": (rec.get("hypothesis") or {}).get("class"),
+                    "kernels_needed": [],
+                    "why": "s2_says_no_oracle",
+                    "oracle_kinds": [],
+                    "rec": rec,
+                    "no_oracle_why": _or.get("no_oracle_why") or {},
+                    "facts_checked": NOOR.facts(
+                        os.environ.get("KERNEL", "kasan")),
+                    "call": _call_meta(gf),
+                    "detail": "S2 judged that this candidate cannot be seen **by any of the five "
+                              "kinds of oracle**: " + _owhy
+                              + ". **It was not measured, and this is not a refutation**",
+                    "oracle": rec.get("oracle")})
+                continue
+            if _kind in ("assert", "probe", "leak", "inject", "log"):
+                pass
+            elif _kind != "sanitizer":
+                parked.append({
+                    "cand_id": cid,
+                    "class": (rec.get("hypothesis") or {}).get("class"),
+                    "kernels_needed": [],
+                    "why": "oracle_kind_no_runner",
+                    "oracle_kinds": [_kind],
+                    "rec": rec,
+                    "detail": f"S2 picked the oracle kind `{_kind}`: " + _owhy
+                              + ". This round's S4 judges **kernel reports only** "
+                                "- there is no runner for that kind yet. **It was not "
+                                "measured, and this is not a refutation**",
+                    "oracle": rec.get("oracle")})
+                continue
+            harness, sd = build(rec, g, T, R, byfn, rows, src=src, undriv=undriv)
+        except Exception as e:
+            failed.append((cid, f"{type(e).__name__}: {e}"))
+            continue
+        warn = []
+        try:
+            bad = S.check(T, R, harness, sd, warn_out=warn)
+        except Exception as e:
+            failed.append((cid, f"{type(e).__name__}: {e}"))
+            continue
+        notes = [w[len("note: "):] for w in warn if w.startswith("note: ")]
+        hard = [w for w in warn if not w.startswith("note: ")]
+        if hard:
+            harness["limits"] = [{"kind": "concurrency_inexpressible", "why": w}
+                                 for w in hard]
+        if notes:
+            harness["notes"] = (harness.get("notes") or []) + notes
+        if bad:
+            failed.append((cid, f"{len(bad)} checks: " + " | ".join(bad[:3])))
+            continue
+        hp = root / "harness" / f"{cid}.json"
+        sp = root / "seeds" / cid / "0001.json"
+        hp.parent.mkdir(parents=True, exist_ok=True)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        ht = json.dumps(harness, ensure_ascii=False, indent=1) + chr(10)
+        st = json.dumps(sd, ensure_ascii=False, indent=1) + chr(10)
+        pin = root / "harness" / "pinned" / f"{cid}.json"
+        if pin.is_file():
+            alt = root / "harness" / "alt" / f"{cid}.json"
+            alt.parent.mkdir(parents=True, exist_ok=True)
+            alt.write_text(ht)
+            (root / "harness/alt/seeds" / cid).mkdir(parents=True, exist_ok=True)
+            _asp = root / "harness/alt/seeds" / cid / "0001.json"
+            _asp.parent.mkdir(parents=True, exist_ok=True)
+            _asp.write_text(st)
+            hp.write_text(pin.read_text())
+            ps = root / "harness/pinned/seeds" / cid / "0001.json"
+            if ps.is_file():
+                sp.parent.mkdir(parents=True, exist_ok=True)
+                sp.write_text(ps.read_text())
+            kept_pinned.append(cid)
+            made.append(cid)
+            continue
+        if hp.is_file() and hp.read_text() != ht:
+            _retire(root, cid, "regenerated")
+        hp.parent.mkdir(parents=True, exist_ok=True)
+        hp.write_text(ht)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(st)
+        made.append(cid)
+    bdir = root / "out" / "build"
+    bdir.mkdir(parents=True, exist_ok=True)
+    for cid in made:
+        f = bdir / f"{cid}.json"
+        if f.exists():
+            f.unlink()
+    for cid, why in failed:
+        hp = root / "harness" / f"{cid}.json"
+        if hp.exists() and not (root / "harness/pinned"
+                                / f"{cid}.json").is_file():
+            _retire(root, cid, "build_rejected")
+        (bdir / f"{cid}.json").write_text(json.dumps(
+            {"cand_id": cid, "stage": "build", "why": why,
+             "at": datetime.datetime.now().astimezone().isoformat(),
+             **PROV.stamp()}, ensure_ascii=False, indent=1) + "\n")
+    if parked:
+        pk = root / "parked" / "parked.jsonl"
+        pk.parent.mkdir(parents=True, exist_ok=True)
+        ids = {r["cand_id"] for r in parked}
+        old = []
+        if pk.exists():
+            for l in pk.read_text().splitlines():
+                if not l.strip():
+                    continue
+                try:
+                    r = json.loads(l)
+                except ValueError:
+                    continue
+                if r.get("cand_id") not in ids:
+                    old.append(r)
+        pk.write_text("".join(json.dumps(r, ensure_ascii=False) + chr(10)
+                              for r in old + parked))
+        for cid in ids:
+            hp = root / "harness" / f"{cid}.json"
+            if hp.exists() and not (root / "harness/pinned"
+                                    / f"{cid}.json").is_file():
+                _retire(root, cid, "parked")
+            bp = root / "out" / "build" / f"{cid}.json"
+            if bp.exists():
+                bp.unlink()
+        print(f"  held back {len(parked)} (no oracle can see them, or there is no runner for "
+              f"that kind): {sorted(ids)}")
+    seen = set(made) | {c for c, _ in failed} | {r["cand_id"] for r in parked}
+    seen |= {p_.stem for p_ in (root / "out" / "build").glob("*.json")}
+    gen_ids = {json.loads(f.read_text()).get("cand_id") or f.stem
+               for f in gdir.glob("*.json") if f.name != "failures.jsonl"}
+    whyf = {}
+    fl = gdir / "failures.jsonl"
+    if fl.exists():
+        for l in fl.read_text().splitlines():
+            if not l.strip():
+                continue
+            try:
+                r = json.loads(l)
+            except ValueError:
+                continue
+            if r.get("prompt"):
+                whyf[r["prompt"]] = r
+    gen_ids |= {f.stem for f in (root / "out" / "gen").glob("*.json")
+                if f.name != "failures.jsonl"}
+    _asked = root / "out" / "gen_prompts"
+    _off = root.parent / "off_profile"
+    lost = [c for c in sorted(recs)
+            if c not in seen and c not in gen_ids
+            and not (_off / f"{c}.json").is_file()
+            and (not _asked.is_dir() or (_asked / f"{c}.md").is_file())]
+    lf = root / "out" / "llm_failed.jsonl"
+    lf.parent.mkdir(parents=True, exist_ok=True)
+    if lost:
+        rows = []
+        for cid in lost:
+            f = whyf.get(cid) or {}
+            rows.append({"cand_id": cid,
+                         "kind": f.get("kind") or "no_output",
+                         "tries": f.get("of"),
+                         "error": (f.get("error") or "")[:300],
+                         "why": "the S2 generation got no response - **it is not held back, it was "
+                                "not measured.** Calling again is enough",
+                         "at": datetime.datetime.now().astimezone().isoformat()})
+        _keep = _other_rows(lf, recs)
+        lf.write_text("".join(json.dumps(r, ensure_ascii=False) + chr(10)
+                              for r in _keep + rows))
+        n_conn = sum(1 for r in rows if r["kind"] == "connection")
+        print(f"  no response {len(rows)} (connection failed {n_conn}): {lost}"
+              + (f" · the {len(_keep)} that were not in this input are left as they are" if _keep else ""))
+    elif lf.exists():
+        _keep = _other_rows(lf, recs)
+        if _keep:
+            lf.write_text("".join(json.dumps(r, ensure_ascii=False) + chr(10)
+                                  for r in _keep))
+        else:
+            lf.unlink()
+    if _skip_norec:
+        print(f"  skipping the {len(_skip_norec)} answers for candidates that are not in this input "
+              f"(it is not a refusal): {sorted(_skip_norec)[:8]}"
+              + (" …" if len(_skip_norec) > 8 else ""))
+    print(f"  generated {len(made)} harnesses and seeds: {made}")
+    if kept_pinned:
+        print(f" **the {len(kept_pinned)} harnesses that produced a target report are pinned** - they were not overwritten. "
+              f"The regenerated answers are in harness/alt/: {kept_pinned}")
+    if failed:
+        print(f"  failed {len(failed)}")
+        for cid, why in failed:
+            print(f"    {cid}: {why[:200]}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

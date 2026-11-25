@@ -1,0 +1,210 @@
+{
+ "alloc": {
+  "kmalloc": "allocate size bytes, uninitialized. NULL on failure. If size is a wire value, the bound must be checked",
+  "kzalloc": "kmalloc plus zeroing. NULL on failure",
+  "kcalloc": "allocate n * size, zeroed. **Checks the multiplication for overflow internally and fails**",
+  "kmalloc_array": "allocate n * size, uninitialized. Checks the multiplication for overflow internally",
+  "krealloc": "resize. NULL on failure, and **the original pointer stays valid** — overwriting it leaks",
+  "kmemdup": "new allocation holding len bytes copied from src. That src holds len bytes is the caller's duty",
+  "kstrdup": "duplicate a NUL-terminated string. Reads out of bounds if src is not NUL-terminated",
+  "kstrndup": "duplicate at most n bytes and append NUL",
+  "kmemdup_nul": "copy len bytes and append NUL — allocates len+1",
+  "kfree": "free. NULL is harmless. **Calling it twice is a double free**",
+  "kfree_sensitive": "zero then free",
+  "kvfree": "free a kvmalloc-family allocation",
+  "kvmalloc": "try kmalloc, fall back to vmalloc. Free with kvfree",
+  "kmem_cache_alloc": "one object from the given slab cache, uninitialized",
+  "kmem_cache_zalloc": "one object from the given slab cache, zeroed",
+  "kmem_cache_free": "return the object **to the cache it came from**. Another cache corrupts state",
+  "memdup_user": "new allocation holding len bytes copied from user space. ERR_PTR on failure",
+  "strndup_user": "duplicate a user-space string, at most n. ERR_PTR on failure"
+ },
+ "copy": {
+  "memcpy": "copy n bytes. **Does not check bounds.** Undefined if the regions overlap",
+  "memmove": "copy n bytes, overlap-safe. Does not check bounds",
+  "memset": "fill n bytes with c. Does not check bounds",
+  "memcmp": "compare n bytes. That both sides hold n bytes is the caller's duty. **Not constant time**",
+  "memchr": "find c in the first n bytes. NULL if absent",
+  "strscpy": "copy with guaranteed NUL termination. -E2BIG if truncated. **The preferred form**",
+  "strlcpy": "guarantees NUL termination but **returns the full source length** — using the return value walks out of bounds",
+  "strncpy": "at most n bytes. **Appends no NUL when it fills all n**",
+  "strcpy": "copy up to NUL. No bound",
+  "strlen": "length up to NUL. Reads out of bounds if there is no NUL",
+  "strnlen": "length up to at most n. Bounded",
+  "snprintf": "write at most size bytes, NUL-terminated. **Returns the length before truncation** — accumulating it walks out of bounds",
+  "scnprintf": "like snprintf but **returns the length actually written**. The right one for accumulation",
+  "sprintf": "no bound. The caller must guarantee the output length"
+ },
+ "user": {
+  "copy_from_user": "user to kernel. Returns the **number of bytes not copied** (0 means success)",
+  "copy_to_user": "kernel to user. Returns the number of bytes not copied (0 means success)",
+  "access_ok": "only checks that the range is user space. **It can change between the check and the use**",
+  "get_user": "read one scalar. 0 means success",
+  "put_user": "write one scalar. 0 means success",
+  "clear_user": "zero a user buffer. Returns the bytes left"
+ },
+ "overflow": {
+  "check_add_overflow": "compute a+b, true if it overflowed. **The result must not be used when true**",
+  "check_mul_overflow": "compute a*b, true if it overflowed",
+  "check_sub_overflow": "compute a-b, true if it overflowed",
+  "size_mul": "a*b, saturating to SIZE_MAX — as an allocation argument the allocation then fails, which is safe",
+  "size_add": "a+b, saturating to SIZE_MAX",
+  "array_size": "n*size, saturating. For allocation arguments",
+  "struct_size": "struct plus flexible array, saturating",
+  "array3_size": "a*b*c, saturating"
+ },
+ "refcount": {
+  "refcount_inc": "+1. **Warns and saturates if incremented from 0** — a dead object cannot be revived",
+  "refcount_inc_not_zero": "+1 only if non-zero, returning true. The correct way to take an object without a lock",
+  "refcount_dec": "-1. **Warns if it reaches 0** — where it can reach 0, dec_and_test is required",
+  "refcount_dec_and_test": "-1, true if it reached 0. Free only on the true side",
+  "refcount_sub_and_test": "-n, true if it reached 0",
+  "refcount_set": "store the value. Initialization only",
+  "refcount_read": "current value. It can change right after the read, so **using it to decide is a race**",
+  "kref_get": "+1",
+  "kref_put": "-1 and call the release callback if it reached 0",
+  "kref_init": "initialize to 1",
+  "atomic_inc": "+1. No saturation, no warning",
+  "atomic_dec_and_test": "-1, true if it reached 0",
+  "atomic_read": "current value. No ordering guarantee",
+  "atomic_set": "store the value. No ordering guarantee"
+ },
+ "lock": {
+  "spin_lock": "acquire a spinlock. Cannot sleep while held",
+  "spin_unlock": "release. **Every acquiring path needs its match** — error paths included",
+  "spin_lock_bh": "disable softirqs and acquire. Release with spin_unlock_bh",
+  "spin_lock_irqsave": "disable interrupts and acquire. Release with spin_unlock_irqrestore using the same flags",
+  "mutex_lock": "acquire a mutex. **It can sleep** — never from atomic context",
+  "mutex_unlock": "release. Must be released in the context that took it",
+  "mutex_trylock": "1 on success. Releasing after a failure releases someone else's lock",
+  "rcu_read_lock": "start an RCU read section. **A pointer obtained inside is invalid outside it**",
+  "rcu_read_unlock": "end the section. Anything carried out must have had its reference raised first",
+  "down_read": "acquire an rwsem for reading. Release with up_read",
+  "down_write": "acquire an rwsem for writing. Release with up_write",
+  "spin_is_locked": "whether it is held. **Using it to decide is a race**"
+ },
+ "err": {
+  "IS_ERR": "whether the pointer is an error encoding. **NULL is false** — use IS_ERR_OR_NULL if NULL also matters",
+  "IS_ERR_OR_NULL": "error or NULL",
+  "PTR_ERR": "extract the errno from an error pointer. Meaningless on a non-error pointer",
+  "ERR_PTR": "encode an errno as an error pointer. **Must be given a negative errno**",
+  "ERR_CAST": "change only the type of an error pointer",
+  "PTR_ERR_OR_ZERO": "the errno on error, otherwise 0"
+ },
+ "list": {
+  "list_add": "insert just after head",
+  "list_add_tail": "insert before head, at the tail",
+  "list_del": "unlink. **Overwrites the pointers with LIST_POISON** — touching them afterwards faults",
+  "list_del_init": "unlink and reinitialize to point at itself. Can be inserted again",
+  "list_empty": "whether it is empty. Reading it without the lock is a race",
+  "list_for_each_entry_safe": "the iteration form that tolerates deletion. Required when deleting",
+  "hlist_del": "unlink from a hash list. Also poisons the pointers",
+  "INIT_LIST_HEAD": "initialize a list head"
+ },
+ "bit": {
+  "test_bit": "read a bit. No ordering guarantee",
+  "set_bit": "set a bit, atomic",
+  "clear_bit": "clear a bit, atomic",
+  "test_and_set_bit": "read, set, and return the **previous** value, atomic",
+  "test_and_clear_bit": "read, clear, and return the previous value, atomic"
+ },
+ "str2num": {
+  "kstrtouint": "string to unsigned int, 0 on success. **Leaves the output argument untouched on failure**",
+  "kstrtoul": "string to unsigned long, 0 on success",
+  "kstrtou32": "string to u32, 0 on success",
+  "simple_strtoul": "**Reports no error.** Not for new code"
+ },
+ "skb_bounds": {
+  "pskb_may_pull": "ensure the first len bytes are in the linear area, pulling from the frags if needed. **Returns false on failure and the skb may have been modified** -- every header access must be preceded by it, and its result must be checked (129 sites)",
+  "skb_headlen": "bytes in the linear area, which is **not** skb->len -- the rest lives in the frags. Reading past it walks out of the linear buffer (94)",
+  "skb_network_header": "pointer to the network header. Valid only after pskb_may_pull covered it (128)",
+  "skb_transport_header": "pointer to the transport header. Same precondition (92)",
+  "skb_network_offset": "offset of the network header from skb->data (71)",
+  "skb_transport_offset": "offset of the transport header from skb->data (64)",
+  "skb_mac_header": "pointer to the link-layer header (65)",
+  "skb_put": "extend the tail by len and return the old tail. **Panics if it would pass the end** -- the caller must have reserved the room (79)",
+  "skb_push": "extend the head by len and return the new data pointer. Requires headroom (78)",
+  "skb_pull": "advance data by len and shorten skb->len. **Does not check the linear area** -- pskb_may_pull does (unchecked variant)",
+  "skb_headroom": "bytes available before data (62)",
+  "skb_tailroom": "bytes available after tail, in the linear area only",
+  "skb_end_pointer": "end of the linear buffer. The bound every linear access is compared against",
+  "skb_shinfo": "the shared info block past the linear end: frags, frag_list, gso. **Shared across clones** (443)",
+  "skb_clone": "a new skb head sharing the same data. Writing the data through either affects both -- skb_cow or pskb_copy first (52)",
+  "skb_copy_bits": "copy len bytes from any offset, walking the frags. Returns a negative errno when the range is outside the skb",
+  "skb_linearize": "pull everything into the linear area. Can fail",
+  "skb_is_nonlinear": "whether data lives in the frags -- if true, linear-only access is wrong"
+ },
+ "skb_lifetime": {
+  "kfree_skb": "drop the skb and account it as a drop. **Must not be called twice, and not on an skb already queued** (316)",
+  "consume_skb": "free an skb consumed normally, not counted as a drop (78)",
+  "__kfree_skb": "free without the drop accounting. Assumes the refcount already reached zero (24)",
+  "skb_get": "+1 on the skb refcount. The matching release is kfree_skb or consume_skb",
+  "skb_unref": "-1, true when the caller now owns the last reference",
+  "skb_orphan": "detach from the owning socket, calling its destructor (18)"
+ },
+ "net_headers": {
+  "ip_hdr": "the IPv4 header at the network header offset. **No bound check** -- pskb_may_pull(skb, sizeof(struct iphdr)) must have run, and ip_hdr()->ihl*4 must be validated before reading options (271)",
+  "ipv6_hdr": "the IPv6 header. Same precondition, and extension headers need their own pulls (348)",
+  "tcp_hdr": "the TCP header at the transport offset. **doff*4 must be validated** before reading options (91)",
+  "udp_hdr": "the UDP header. Its len field is attacker-controlled and must be compared against skb->len (58)",
+  "icmp_hdr": "the ICMP header (50)",
+  "icmp6_hdr": "the ICMPv6 header (15)"
+ },
+ "sock_accessors": {
+  "sock_net": "the network namespace of the socket. Valid while a reference to the socket is held (680)",
+  "tcp_sk": "downcast sock to tcp_sock. **Unchecked** -- wrong if the socket is not TCP (458)",
+  "inet_sk": "downcast to inet_sock, unchecked (214)",
+  "inet_csk": "downcast to inet_connection_sock, unchecked (253)",
+  "udp_sk": "downcast to udp_sock, unchecked (98)",
+  "netdev_priv": "the driver's private area after the netdev. Its size is fixed at alloc time (167)",
+  "dev_net": "the namespace of the netdevice (437)"
+ },
+ "net_rcu": {
+  "rcu_dereference": "read an RCU pointer. **Valid only inside rcu_read_lock** -- carrying it out needs a reference first (328)",
+  "rcu_dereference_protected": "read an RCU pointer while holding the writer lock. **Asserts nothing at runtime unless lockdep is on** -- the wrong lock here is a silent race (181)",
+  "rcu_assign_pointer": "publish a pointer with a release barrier. Readers may still hold the old one until the grace period ends (238)",
+  "rtnl_dereference": "rcu_dereference_protected with the RTNL lock as the condition (133)",
+  "rcu_dereference_bh": "read inside rcu_read_lock_bh (8)"
+ },
+ "byteorder": {
+  "htons": "host to big-endian 16-bit. A no-op on big-endian, so a missing conversion is invisible there (494)",
+  "htonl": "host to big-endian 32-bit (223)",
+  "ntohs": "big-endian to host 16-bit. **What comes off the wire is big-endian** -- comparing it unconverted compares the wrong number (163)",
+  "ntohl": "big-endian to host 32-bit (119)",
+  "get_unaligned_be16": "read a big-endian 16-bit value from an unaligned address (10)",
+  "get_unaligned_be32": "read a big-endian 32-bit value from an unaligned address (14)"
+ },
+ "netlink": {
+  "nla_len": "payload length of the attribute, **excluding** the header. The attacker controls it; compare it before copying (73)",
+  "nla_data": "pointer to the payload. **No bound check** -- nla_len decides what is readable (103)",
+  "nla_get_u32": "read the payload as u32 **without checking that the payload is 4 bytes**. The policy or an nla_len check must guarantee it (175)",
+  "nla_get_u16": "the same for 16 bits (29)",
+  "nla_get_u8": "the same for 8 bits (64)",
+  "nla_put": "append an attribute. Fails when the skb has no room (48)",
+  "nla_total_size": "the size an attribute will occupy including header and padding. Used to reserve room (490)",
+  "nla_parse_nested": "parse nested attributes against a policy. Only a policy with a length constraint makes nla_get_* safe",
+  "nla_ok": "whether the remaining bytes hold a complete attribute header",
+  "nla_nest_start": "begin a nested attribute, returning NULL when there is no room -- an unchecked return leaves the nesting unbalanced (26)"
+ },
+ "sock_lock": {
+  "lock_sock": "take the socket lock. **Can sleep** (90)",
+  "release_sock": "release it and process the backlog. The backlog handler runs here, so state can change across this call (106)",
+  "bh_lock_sock": "take the socket's spinlock from softirq context. Does **not** exclude a process-context holder of the socket lock (19)",
+  "sock_owned_by_user": "whether a process context holds the socket lock. Reading it decides whether to queue to the backlog (31)",
+  "lock_sock_fast": "take the lock, returning whether it slept. Release with unlock_sock_fast and the same flag (4)"
+ },
+ "sockptr_iov": {
+  "copy_from_sockptr": "copy from a user or kernel sockopt pointer. Returns a negative errno; **optlen is attacker-controlled and must be checked first** (91)",
+  "copy_to_sockptr": "copy out to a sockopt pointer (66)",
+  "copy_to_iter": "copy into an iov_iter, returning the bytes actually copied -- a short copy is not an error (12)",
+  "copy_from_iter": "copy out of an iov_iter, returning the bytes copied (4)",
+  "iov_iter_count": "bytes remaining in the iterator (5)",
+  "iov_iter_revert": "move back by n bytes. Only valid for bytes this iterator already advanced past (10)"
+ },
+ "net_authz": {
+  "capable": "whether the caller has the capability in the **initial** namespace (23)",
+  "ns_capable": "whether the caller has it in the given user namespace. **A container root passes where capable() would not** (57)",
+  "netlink_net_capable": "capability check for a netlink message against the socket's namespace (8)",
+  "netlink_ns_capable": "the same against a given namespace (3)"
+ }
+}

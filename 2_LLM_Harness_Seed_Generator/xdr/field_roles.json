@@ -1,0 +1,1059 @@
+{
+ "_roles": {
+  "nonce": "harness fills at runtime and must differ per request",
+  "handle": "harness fills from needs.fh; mutating it stops the path being reached",
+  "identity_host": "harness fills from the step's `as` identity declaration. an identity mix is expressible - declare an identity that takes one identity's caller_name with another identity's address and port",
+  "identity_slot": "seed gives a slot reference; equality across steps is the semantics",
+  "value": "seed gives a concrete value inside the type domain",
+  "fixed": "seed gives a concrete value and must state it even when it is the default",
+  "_notes": {
+   "nlm svid/uppid": "role=value, but it participates in NLM lock-owner identity: linux-7.3.1 fs/lockd/svcproc.c:126 `lock->svid = alock->uppid` and :199 nlmsvc_locks_init_private(fl, host, (pid_t)lock->svid). the owner is (caller_name, oh, svid), so a record that wants two distinct owners must vary oh and/or svid. it cannot be an identity_slot because slots are hex bytes and this is an int32",
+   "nlm private": "role=value. the 16-byte NSM private cookie of SM_NOTIFY carries the address, version and protocol lockd matches the rebooted host on (fs/lockd/host.c:585 nlm_host_rebooted). the agent must construct it; the harness has no way to derive it",
+   "nfs3 *.name": "role=fixed, not value. a filename in diropargs3 is a path component — changing it changes which object the request touches, so it is structure, not a value to choose freely. the agent must state it",
+   "nfs3 handles": "a leaf is a handle exactly when it is a varopaque with max=64 (NFS3_FHSIZE). that is unambiguous in this table: every max=64 varopaque is an nfs_fh3.data and the only other varopaque in these procedures is WRITE's payload (max=null)",
+   "the sattr3 union": "the sattr3 fields of nfs3 (mode · uid · gid · size · atime · mtime) are a union whose default is void. Only 'unset' can be written as the value - the discriminator is left 0 and nothing is carried in the arm. To carry a real value in that field, the table has to have the arm's path",
+   "RPC NULL": "NULL (proc 0) is an **ordinary step** with no arguments. Its role row is an empty dict {}, and it is used as a step where the harness sets up a connection or an identity, or checks that the server is alive. The NULL of nfs4.0 is not a COMPOUND - do not write ops for it.",
+   "nfs3 SETATTR": "new_attributes is a sattr3 union, so it is all fixed - coerce() takes only 'unset' (= {set_it: 0}) in a union field. A variant that **really changes** a size or a time is lifted to a value once the expansion of union arguments comes in.",
+   "the unions of a COMPOUND op": "a union in an op argument is written **flat** (`op_leaves` in `xdr.py`): the discriminator field is `<field>.<discriminator>` and the arm's field is `<field>.<arm name>....`. Once the seed picks a discriminator, only that arm's fields are required - the fields of the other arms only have roles and are not used. The openhow and claim of OPEN and the locker of LOCK resolved into this form.",
+   "NFSv4.2 and the xattr ops": "these are the ops of RFC 7863 (4.2) and RFC 8276 (xattr). The wire format is in `xdr/nfs4_42.x` and was compared against this kernel's decoders and encoders. A stateid field is given by an OPEN or a LOCK, so it is `server_state`. Leaving the `ca_source_server` of COPY **an empty array means a copy inside the server** (nfsd4_decode_copy reads a count of 0 that way).",
+   "ops that had no role row ": "these are ops this server receives but which had no role row, so they failed in teardown or steps with 'the roles are not laid out'. A stateid or clientid field is bound from an earlier response and so is server_state, while a name or attribute is written by the seed. An op the kernel does not receive (the LAYOUT* and GETDEVICE* of pNFS, DELEGPURGE, OPENATTR, SET_SSV, WANT_DELEGATION, ILLEGAL) is 'outside the target profile' and is not put in.",
+   "the session slots ": "the sa_slotid, sa_highest_slotid and sa_sequenceid of SEQUENCE are filled by **the runner**. The sequenceid of one slot only goes up by one at a time (RFC 5661 2.10.6.1), so COMPOUNDs sent at the same time have to use different slots, and only the sending side can know that allocation - with the seed writing 0, the server returns NFS4ERR_SEQ_MISORDERED or NFS4ERR_RETRY_UNCACHED_REP under an overlap or repeat. The number of slots is the fore channel ca_maxrequests CREATE_SESSION returned."
+  },
+  "handle_dir": "a **directory** handle. The harness obtains it separately with `mount_root` and fills it in. Not telling it apart from `handle` put an ordinary file handle in `*.dir.data` and made REMOVE, RENAME, LINK and READDIR unusable.",
+  "ops": "the step's `ops` list supplies it — COMPOUND only. each op's own fields take their roles from `ops`",
+  "server_state": "the server returns it (clientid · stateid · sessionid · seqid · verifier). neither the LLM nor the seed writes it - **the runner binds it out of an earlier response** (`bind_fill` and `harvest` in `run_harness.py`): SETCLIENTID->SETCLIENTID_CONFIRM, EXCHANGE_ID->CREATE_SESSION->SEQUENCE, OPEN/LOCK->stateid. so it is harness-filled (`HARNESS_FILLS`) and the seed must not carry it. measured: OP_LOCKT with a literal clientid=0 returns NFS4ERR_STALE_CLIENTID - a literal measures nothing."
+ },
+ "procs": {
+  "nfs3:NFSPROC3_ACCESS": {
+   "object.data": "handle",
+   "access": "value"
+  },
+  "nfs3:NFSPROC3_COMMIT": {
+   "file.data": "handle",
+   "offset": "value",
+   "count": "value"
+  },
+  "nfs3:NFSPROC3_FSINFO": {
+   "fsroot.data": "handle_dir"
+  },
+  "nfs3:NFSPROC3_FSSTAT": {
+   "fsroot.data": "handle_dir"
+  },
+  "nfs3:NFSPROC3_GETATTR": {
+   "object.data": "handle"
+  },
+  "nfs3:NFSPROC3_LINK": {
+   "file.data": "handle",
+   "link.dir.data": "handle_dir",
+   "link.name": "fixed"
+  },
+  "nfs3:NFSPROC3_LOOKUP": {
+   "what.dir.data": "handle_dir",
+   "what.name": "fixed"
+  },
+  "nfs3:NFSPROC3_NULL": {},
+  "nfs3:NFSPROC3_PATHCONF": {
+   "object.data": "handle"
+  },
+  "nfs3:NFSPROC3_READ": {
+   "file.data": "handle",
+   "offset": "value",
+   "count": "value"
+  },
+  "nfs3:NFSPROC3_READDIR": {
+   "dir.data": "handle_dir",
+   "cookie": "value",
+   "cookieverf": "value",
+   "count": "value"
+  },
+  "nfs3:NFSPROC3_READDIRPLUS": {
+   "dir.data": "handle_dir",
+   "cookie": "value",
+   "cookieverf": "value",
+   "dircount": "value",
+   "maxcount": "value"
+  },
+  "nfs3:NFSPROC3_READLINK": {
+   "symlink.data": "handle"
+  },
+  "nfs3:NFSPROC3_REMOVE": {
+   "object.dir.data": "handle_dir",
+   "object.name": "fixed"
+  },
+  "nfs3:NFSPROC3_RENAME": {
+   "from.dir.data": "handle_dir",
+   "from.name": "fixed",
+   "to.dir.data": "handle_dir",
+   "to.name": "fixed"
+  },
+  "nfs3:NFSPROC3_RMDIR": {
+   "object.dir.data": "handle_dir",
+   "object.name": "fixed"
+  },
+  "nfs3:NFSPROC3_SYMLINK": {
+   "where.dir.data": "handle_dir",
+   "where.name": "fixed",
+   "symlink.symlink_data": "value",
+   "symlink.symlink_attributes.mode": "fixed",
+   "symlink.symlink_attributes.uid": "fixed",
+   "symlink.symlink_attributes.gid": "fixed",
+   "symlink.symlink_attributes.size": "fixed",
+   "symlink.symlink_attributes.atime": "fixed",
+   "symlink.symlink_attributes.mtime": "fixed"
+  },
+  "nfs3:NFSPROC3_WRITE": {
+   "file.data": "handle",
+   "offset": "value",
+   "count": "value",
+   "stable": "value",
+   "data": "value"
+  },
+  "nfs4.0:NFSPROC4_COMPOUND": {
+   "tag": "fixed",
+   "minorversion": "fixed",
+   "argarray": "ops"
+  },
+  "nfs4.1:NFSPROC4_COMPOUND": {
+   "tag": "fixed",
+   "minorversion": "fixed",
+   "argarray": "ops"
+  },
+  "nfs4.2:NFSPROC4_COMPOUND": {
+   "tag": "fixed",
+   "minorversion": "fixed",
+   "argarray": "ops"
+  },
+  "nlm1:NLM_CANCEL": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_CANCEL_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_CANCEL_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm1:NLM_GRANTED": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_GRANTED_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_GRANTED_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm1:NLM_LOCK": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm1:NLM_LOCK_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm1:NLM_LOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm1:NLM_NULL": {},
+  "nlm1:NLM_SM_NOTIFY": {
+   "notify.name": "identity_host",
+   "notify.state": "value",
+   "private": "value"
+  },
+  "nlm1:NLM_TEST": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_TEST_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_UNLOCK": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_UNLOCK_MSG": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm1:NLM_UNLOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm3:NLM_CANCEL": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_CANCEL_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_CANCEL_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm3:NLM_FREE_ALL": {
+   "name": "identity_host",
+   "state": "value"
+  },
+  "nlm3:NLM_GRANTED": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_GRANTED_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_GRANTED_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm3:NLM_LOCK": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm3:NLM_LOCK_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm3:NLM_LOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm3:NLM_NM_LOCK": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm3:NLM_NULL": {},
+  "nlm3:NLM_SHARE": {
+   "cookie": "nonce",
+   "share.caller_name": "identity_host",
+   "share.fh": "handle",
+   "share.oh": "identity_slot",
+   "share.mode": "value",
+   "share.access": "value",
+   "reclaim": "fixed"
+  },
+  "nlm3:NLM_SM_NOTIFY": {
+   "notify.name": "identity_host",
+   "notify.state": "value",
+   "private": "value"
+  },
+  "nlm3:NLM_TEST": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_TEST_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_UNLOCK": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_UNLOCK_MSG": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.uppid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm3:NLM_UNLOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm3:NLM_UNSHARE": {
+   "cookie": "nonce",
+   "share.caller_name": "identity_host",
+   "share.fh": "handle",
+   "share.oh": "identity_slot",
+   "share.mode": "value",
+   "share.access": "value",
+   "reclaim": "fixed"
+  },
+  "nlm4:NLMPROC4_CANCEL": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_CANCEL_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_CANCEL_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm4:NLMPROC4_FREE_ALL": {
+   "name": "identity_host",
+   "state": "value"
+  },
+  "nlm4:NLMPROC4_GRANTED": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_GRANTED_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_GRANTED_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm4:NLMPROC4_LOCK": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm4:NLMPROC4_LOCK_MSG": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm4:NLMPROC4_LOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm4:NLMPROC4_NM_LOCK": {
+   "cookie": "nonce",
+   "block": "value",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value",
+   "reclaim": "fixed",
+   "state": "value"
+  },
+  "nlm4:NLMPROC4_NULL": {},
+  "nlm4:NLMPROC4_SHARE": {
+   "cookie": "nonce",
+   "share.caller_name": "identity_host",
+   "share.fh": "handle",
+   "share.oh": "identity_slot",
+   "share.mode": "value",
+   "share.access": "value",
+   "reclaim": "fixed"
+  },
+  "nlm4:NLMPROC4_SM_NOTIFY": {
+   "notify.name": "identity_host",
+   "notify.state": "value",
+   "private": "value"
+  },
+  "nlm4:NLMPROC4_TEST": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_TEST_MSG": {
+   "cookie": "nonce",
+   "exclusive": "value",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_UNLOCK": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_UNLOCK_MSG": {
+   "cookie": "nonce",
+   "alock.caller_name": "identity_host",
+   "alock.fh": "handle",
+   "alock.oh": "identity_slot",
+   "alock.svid": "value",
+   "alock.l_offset": "value",
+   "alock.l_len": "value"
+  },
+  "nlm4:NLMPROC4_UNLOCK_RES": {
+   "cookie": "nonce",
+   "stat.stat": "value"
+  },
+  "nlm4:NLMPROC4_UNSHARE": {
+   "cookie": "nonce",
+   "share.caller_name": "identity_host",
+   "share.fh": "handle",
+   "share.oh": "identity_slot",
+   "share.mode": "value",
+   "share.access": "value",
+   "reclaim": "fixed"
+  },
+  "nfs3:NFSPROC3_SETATTR": {
+   "object.data": "handle",
+   "new_attributes.mode": "fixed",
+   "new_attributes.uid": "fixed",
+   "new_attributes.gid": "fixed",
+   "new_attributes.size": "fixed",
+   "new_attributes.atime": "fixed",
+   "new_attributes.mtime": "fixed",
+   "guard": "fixed"
+  },
+  "nfs4.0:NFSPROC4_NULL": {},
+  "nfs4.1:NFSPROC4_NULL": {},
+  "nfs4.2:NFSPROC4_NULL": {},
+  "nfsacl3:ACLPROC3_GETACL": {
+   "fh.data": "handle",
+   "mask": "value"
+  },
+  "nfsacl3:ACLPROC3_SETACL": {
+   "fh.data": "handle",
+   "mask": "value",
+   "acl_access.aclcnt": "value",
+   "acl_access.ace": "value",
+   "acl_default.aclcnt": "value",
+   "acl_default.ace": "value"
+  },
+  "mount1:MOUNTPROC_NULL": {},
+  "mount1:MOUNTPROC_MNT": {
+   "": "value"
+  },
+  "mount1:MOUNTPROC_UMNT": {
+   "": "value"
+  },
+  "mount3:MOUNTPROC3_NULL": {},
+  "mount3:MOUNTPROC3_MNT": {
+   "": "value"
+  },
+  "mount3:MOUNTPROC3_DUMP": {},
+  "mount3:MOUNTPROC3_UMNT": {
+   "": "value"
+  },
+  "mount3:MOUNTPROC3_UMNTALL": {},
+  "mount3:MOUNTPROC3_EXPORT": {},
+  "nfsacl3:ACLPROC3_NULL": {},
+  "nfs3:NFSPROC3_MKDIR": {
+   "where.dir.data": "handle_dir",
+   "where.name": "value",
+   "attributes.mode": "fixed",
+   "attributes.uid": "fixed",
+   "attributes.gid": "fixed",
+   "attributes.size": "fixed",
+   "attributes.atime": "fixed",
+   "attributes.mtime": "fixed"
+  },
+  "nfs3:NFSPROC3_MKNOD": {
+   "where.dir.data": "handle_dir",
+   "where.name": "value",
+   "what": "fixed"
+  },
+  "nlm1:NLM_TEST_RES": {
+   "cookie": "nonce",
+   "test_stat": "fixed"
+  },
+  "nlm3:NLM_TEST_RES": {
+   "cookie": "nonce",
+   "test_stat": "fixed"
+  },
+  "nlm4:NLMPROC4_TEST_RES": {
+   "cookie": "nonce",
+   "stat": "fixed"
+  },
+  "nfs4-cb:CB_NULL": {},
+  "nfs4-cb:CB_COMPOUND": {
+   "tag": "fixed",
+   "minorversion": "fixed",
+   "callback_ident": "server_state",
+   "argarray": "ops"
+  }
+ },
+ "clears_host_state": {
+  "procs": [
+   "nlm3:NLM_FREE_ALL",
+   "nlm4:NLMPROC4_FREE_ALL"
+  ]
+ },
+ "teardown_ok": {
+  "procs": [
+   "nlm1:NLM_CANCEL",
+   "nlm1:NLM_CANCEL_MSG",
+   "nlm1:NLM_UNLOCK",
+   "nlm1:NLM_UNLOCK_MSG",
+   "nlm3:NLM_CANCEL",
+   "nlm3:NLM_CANCEL_MSG",
+   "nlm3:NLM_FREE_ALL",
+   "nlm3:NLM_UNLOCK",
+   "nlm3:NLM_UNLOCK_MSG",
+   "nlm3:NLM_UNSHARE",
+   "nlm4:NLMPROC4_CANCEL",
+   "nlm4:NLMPROC4_CANCEL_MSG",
+   "nlm4:NLMPROC4_FREE_ALL",
+   "nlm4:NLMPROC4_UNLOCK",
+   "nlm4:NLMPROC4_UNLOCK_MSG",
+   "nlm4:NLMPROC4_UNSHARE"
+  ],
+  "ops": [
+   "OP_DESTROY_SESSION",
+   "OP_DESTROY_CLIENTID",
+   "OP_CLOSE",
+   "OP_LOCKU",
+   "OP_RELEASE_LOCKOWNER",
+   "OP_DELEGRETURN",
+   "OP_FREE_STATEID",
+   "OP_OPEN_DOWNGRADE",
+   "OP_OFFLOAD_CANCEL"
+  ],
+  "_why_ops": "NFSv4 has one procedure, COMPOUND - what clears state is an **op**. If a teardown step is a COMPOUND it is accepted when one of these is in it (nfsd4_destroy_session, nfsd4_close and nfsd4_locku in fs/nfsd/nfs4state.c clear the state right there)."
+ },
+ "blocked": {
+  "procs": {
+   "nfs3:NFSPROC3_CREATE": "the union field ['how'] - its default arm is **not** void (UNCHECKED/GUARDED->sattr3 · EXCLUSIVE->createverf3). The encoder as it stands can only write 'the union is not used' (discriminator 0 and nothing behind), so CREATE cannot be sent. It is unlocked once the expansion that carries a value in an arm comes in. MKDIR and MKNOD resolved because their default arm is void",
+   "nfs3:NFSPROC3_MKDIR": "the union fields ['attributes.atime', 'attributes.gid', 'attributes.mode', 'attributes.mtime', 'attributes.size', 'attributes.uid']",
+   "nfs3:NFSPROC3_MKNOD": "the union field ['what']",
+   "nfs4:OP_LOCK": "the union field ['locker']",
+   "nfs4:OP_OPEN": "the union fields ['openhow', 'claim']",
+   "nfs4:OP_EXCHANGE_ID": "the union field ['eia_state_protect']"
+  }
+ },
+ "ops": {
+  "OP_ACCESS": {
+   "access": "value"
+  },
+  "OP_CLOSE": {
+   "seqid": "server_state",
+   "open_stateid.seqid": "server_state",
+   "open_stateid.other": "server_state"
+  },
+  "OP_COMMIT": {
+   "offset": "value",
+   "count": "value"
+  },
+  "OP_CREATE_SESSION": {
+   "csa_clientid": "server_state",
+   "csa_sequence": "server_state",
+   "csa_flags": "value",
+   "csa_fore_chan_attrs.ca_headerpadsize": "value",
+   "csa_fore_chan_attrs.ca_maxrequestsize": "value",
+   "csa_fore_chan_attrs.ca_maxresponsesize": "value",
+   "csa_fore_chan_attrs.ca_maxresponsesize_cached": "value",
+   "csa_fore_chan_attrs.ca_maxoperations": "value",
+   "csa_fore_chan_attrs.ca_maxrequests": "value",
+   "csa_fore_chan_attrs.ca_rdma_ird": "value",
+   "csa_back_chan_attrs.ca_headerpadsize": "value",
+   "csa_back_chan_attrs.ca_maxrequestsize": "value",
+   "csa_back_chan_attrs.ca_maxresponsesize": "value",
+   "csa_back_chan_attrs.ca_maxresponsesize_cached": "value",
+   "csa_back_chan_attrs.ca_maxoperations": "value",
+   "csa_back_chan_attrs.ca_maxrequests": "value",
+   "csa_back_chan_attrs.ca_rdma_ird": "value",
+   "csa_cb_program": "value",
+   "csa_sec_parms": "value"
+  },
+  "OP_DELEGRETURN": {
+   "deleg_stateid.seqid": "server_state",
+   "deleg_stateid.other": "server_state"
+  },
+  "OP_DESTROY_SESSION": {
+   "dsa_sessionid": "server_state"
+  },
+  "OP_GETATTR": {
+   "attr_request": "value"
+  },
+  "OP_GETFH": {},
+  "OP_LOCKT": {
+   "locktype": "value",
+   "offset": "value",
+   "length": "value",
+   "owner.clientid": "server_state",
+   "owner.owner": "identity_slot"
+  },
+  "OP_LOCKU": {
+   "locktype": "value",
+   "seqid": "server_state",
+   "lock_stateid.seqid": "server_state",
+   "lock_stateid.other": "server_state",
+   "offset": "value",
+   "length": "value"
+  },
+  "OP_LOOKUP": {
+   "objname": "value"
+  },
+  "OP_LOOKUPP": {},
+  "OP_PUTFH": {
+   "object": "handle"
+  },
+  "OP_PUTROOTFH": {},
+  "OP_READ": {
+   "stateid.seqid": "server_state",
+   "stateid.other": "server_state",
+   "offset": "value",
+   "count": "value"
+  },
+  "OP_RECLAIM_COMPLETE": {
+   "rca_one_fs": "value"
+  },
+  "OP_RELEASE_LOCKOWNER": {
+   "lock_owner.clientid": "server_state",
+   "lock_owner.owner": "identity_slot"
+  },
+  "OP_RENEW": {
+   "clientid": "server_state"
+  },
+  "OP_RESTOREFH": {},
+  "OP_SAVEFH": {},
+  "OP_SECINFO": {
+   "name": "value"
+  },
+  "OP_SEQUENCE": {
+   "sa_sessionid": "server_state",
+   "sa_sequenceid": "server_state",
+   "sa_slotid": "server_state",
+   "sa_highest_slotid": "server_state",
+   "sa_cachethis": "value"
+  },
+  "OP_SETCLIENTID": {
+   "client.verifier": "nonce",
+   "client.id": "identity_slot",
+   "callback.cb_program": "value",
+   "callback.cb_location.na_r_netid": "value",
+   "callback.cb_location.na_r_addr": "value",
+   "callback_ident": "value"
+  },
+  "OP_SETCLIENTID_CONFIRM": {
+   "clientid": "server_state",
+   "setclientid_confirm": "server_state"
+  },
+  "OP_WRITE": {
+   "stateid.seqid": "server_state",
+   "stateid.other": "server_state",
+   "offset": "value",
+   "stable": "value",
+   "data": "value"
+  },
+  "OP_EXCHANGE_ID": {
+   "eia_clientowner.co_verifier": "nonce",
+   "eia_clientowner.co_ownerid": "value",
+   "eia_flags": "value",
+   "eia_state_protect.spa_how": "value",
+   "eia_state_protect.spa_mach_ops.spo_must_enforce": "value",
+   "eia_state_protect.spa_mach_ops.spo_must_allow": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_ops.spo_must_enforce": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_ops.spo_must_allow": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_hash_algs": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_encr_algs": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_window": "value",
+   "eia_state_protect.spa_ssv_parms.ssp_num_gss_handles": "value",
+   "eia_client_impl_id": "value"
+  },
+  "OP_OPEN": {
+   "seqid": "server_state",
+   "share_access": "value",
+   "share_deny": "value",
+   "owner.clientid": "server_state",
+   "owner.owner": "identity_slot",
+   "openhow.opentype": "value",
+   "openhow.how.mode": "value",
+   "openhow.how.createattrs.attrmask": "value",
+   "openhow.how.createattrs.attr_vals": "value",
+   "openhow.how.createverf": "value",
+   "openhow.how.ch_createboth.cva_verf": "value",
+   "openhow.how.ch_createboth.cva_attrs.attrmask": "value",
+   "openhow.how.ch_createboth.cva_attrs.attr_vals": "value",
+   "claim.claim": "value",
+   "claim.file": "value",
+   "claim.delegate_type": "value",
+   "claim.delegate_cur_info.delegate_stateid.seqid": "server_state",
+   "claim.delegate_cur_info.delegate_stateid.other": "server_state",
+   "claim.delegate_cur_info.file": "value",
+   "claim.file_delegate_prev": "value",
+   "claim.oc_delegate_stateid.seqid": "server_state",
+   "claim.oc_delegate_stateid.other": "server_state"
+  },
+  "OP_OPEN_CONFIRM": {
+   "open_stateid.seqid": "server_state",
+   "open_stateid.other": "server_state",
+   "seqid": "server_state"
+  },
+  "OP_LOCK": {
+   "locktype": "value",
+   "reclaim": "value",
+   "offset": "value",
+   "length": "value",
+   "locker.new_lock_owner": "value",
+   "locker.open_owner.open_seqid": "server_state",
+   "locker.open_owner.open_stateid.seqid": "server_state",
+   "locker.open_owner.open_stateid.other": "server_state",
+   "locker.open_owner.lock_seqid": "server_state",
+   "locker.open_owner.lock_owner.clientid": "server_state",
+   "locker.open_owner.lock_owner.owner": "identity_slot",
+   "locker.lock_owner.lock_stateid.seqid": "server_state",
+   "locker.lock_owner.lock_stateid.other": "server_state",
+   "locker.lock_owner.lock_seqid": "server_state"
+  },
+  "OP_SETATTR": {
+   "stateid.seqid": "server_state",
+   "stateid.other": "server_state",
+   "obj_attributes.attrmask": "value",
+   "obj_attributes.attr_vals": "value"
+  },
+  "OP_BIND_CONN_TO_SESSION": {
+   "bctsa_sessid": "server_state",
+   "bctsa_dir": "value",
+   "bctsa_use_conn_in_rdma_mode": "value"
+  },
+  "OP_FREE_STATEID": {
+   "fsa_stateid.seqid": "server_state",
+   "fsa_stateid.other": "server_state"
+  },
+  "OP_TEST_STATEID": {
+   "ts_stateids": "value"
+  },
+  "OP_BACKCHANNEL_CTL": {
+   "bca_cb_program": "value",
+   "bca_sec_parms": "value"
+  },
+  "OP_COPY": {
+   "ca_src_stateid.seqid": "server_state",
+   "ca_src_stateid.other": "server_state",
+   "ca_dst_stateid.seqid": "server_state",
+   "ca_dst_stateid.other": "server_state",
+   "ca_src_offset": "value",
+   "ca_dst_offset": "value",
+   "ca_count": "value",
+   "ca_consecutive": "value",
+   "ca_synchronous": "value",
+   "ca_source_server": "value"
+  },
+  "OP_COPY_NOTIFY": {
+   "cna_src_stateid.seqid": "server_state",
+   "cna_src_stateid.other": "server_state",
+   "cna_destination_server.nl_type": "value",
+   "cna_destination_server.nl_name": "value",
+   "cna_destination_server.nl_url": "value",
+   "cna_destination_server.nl_addr.na_r_netid": "value",
+   "cna_destination_server.nl_addr.na_r_addr": "value"
+  },
+  "OP_OFFLOAD_CANCEL": {
+   "oca_stateid.seqid": "server_state",
+   "oca_stateid.other": "server_state"
+  },
+  "OP_OFFLOAD_STATUS": {
+   "osa_stateid.seqid": "server_state",
+   "osa_stateid.other": "server_state"
+  },
+  "OP_CLONE": {
+   "cl_src_stateid.seqid": "server_state",
+   "cl_src_stateid.other": "server_state",
+   "cl_dst_stateid.seqid": "server_state",
+   "cl_dst_stateid.other": "server_state",
+   "cl_src_offset": "value",
+   "cl_dst_offset": "value",
+   "cl_count": "value"
+  },
+  "OP_SEEK": {
+   "sa_stateid.seqid": "server_state",
+   "sa_stateid.other": "server_state",
+   "sa_offset": "value",
+   "sa_what": "value"
+  },
+  "OP_ALLOCATE": {
+   "aa_stateid.seqid": "server_state",
+   "aa_stateid.other": "server_state",
+   "aa_offset": "value",
+   "aa_length": "value"
+  },
+  "OP_DEALLOCATE": {
+   "da_stateid.seqid": "server_state",
+   "da_stateid.other": "server_state",
+   "da_offset": "value",
+   "da_length": "value"
+  },
+  "OP_READ_PLUS": {
+   "rpa_stateid.seqid": "server_state",
+   "rpa_stateid.other": "server_state",
+   "rpa_offset": "value",
+   "rpa_count": "value"
+  },
+  "OP_GETXATTR": {
+   "ga_name": "value"
+  },
+  "OP_SETXATTR": {
+   "sa_option": "value",
+   "sa_key": "value",
+   "sa_value": "value"
+  },
+  "OP_LISTXATTRS": {
+   "la_cookie": "value",
+   "la_maxcount": "value"
+  },
+  "OP_REMOVEXATTR": {
+   "ra_name": "value"
+  },
+  "OP_CREATE": {
+   "objtype.type": "value",
+   "objtype.linkdata": "value",
+   "objtype.devdata.specdata1": "value",
+   "objtype.devdata.specdata2": "value",
+   "objname": "value",
+   "createattrs.attrmask": "value",
+   "createattrs.attr_vals": "value"
+  },
+  "OP_DESTROY_CLIENTID": {
+   "dca_clientid": "server_state"
+  },
+  "OP_GET_DIR_DELEGATION": {
+   "gdda_signal_deleg_avail": "value",
+   "gdda_notification_types": "value",
+   "gdda_child_attr_delay.seconds": "value",
+   "gdda_child_attr_delay.nseconds": "value",
+   "gdda_dir_attr_delay.seconds": "value",
+   "gdda_dir_attr_delay.nseconds": "value",
+   "gdda_child_attributes": "value",
+   "gdda_dir_attributes": "value"
+  },
+  "OP_LINK": {
+   "newname": "value"
+  },
+  "OP_NVERIFY": {
+   "obj_attributes.attrmask": "value",
+   "obj_attributes.attr_vals": "value"
+  },
+  "OP_OPEN_DOWNGRADE": {
+   "open_stateid.seqid": "server_state",
+   "open_stateid.other": "server_state",
+   "seqid": "server_state",
+   "share_access": "value",
+   "share_deny": "value"
+  },
+  "OP_PUTPUBFH": {},
+  "OP_READDIR": {
+   "cookie": "value",
+   "cookieverf": "value",
+   "dircount": "value",
+   "maxcount": "value",
+   "attr_request": "value"
+  },
+  "OP_READLINK": {},
+  "OP_REMOVE": {
+   "target": "value"
+  },
+  "OP_RENAME": {
+   "oldname": "value",
+   "newname": "value"
+  },
+  "OP_SECINFO_NO_NAME": {
+   "": "value"
+  },
+  "OP_VERIFY": {
+   "obj_attributes.attrmask": "value",
+   "obj_attributes.attr_vals": "value"
+  }
+ },
+ "_procs_why_nfsacl3": "the role rows of NFSACL v3 (program 100227). mask becomes an axis to shake (a bit outside NFS_ACL|NFS_ACLCNT|NFS_DFACL|NFS_DFACLCNT has nfsd refuse it in nfs3svc_decode_setaclargs - fs/nfsd/nfs3acl.c). The entry array is written by the seed: one entry is {type, id, perm}. There is no v2 - this kernel does not service NFSv2",
+ "ops_unsupported": {
+  "ops": [
+   "OP_DELEGPURGE",
+   "OP_GETDEVICEINFO",
+   "OP_GETDEVICELIST",
+   "OP_ILLEGAL",
+   "OP_IO_ADVISE",
+   "OP_LAYOUTCOMMIT",
+   "OP_LAYOUTERROR",
+   "OP_LAYOUTGET",
+   "OP_LAYOUTRETURN",
+   "OP_LAYOUTSTATS",
+   "OP_OPENATTR",
+   "OP_SET_SSV",
+   "OP_WANT_DELEGATION",
+   "OP_WRITE_SAME"
+  ]
+ }
+}

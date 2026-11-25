@@ -1,0 +1,43 @@
+{
+ "_interpretation": [
+  "**`dirs` recurses.** The single source for how it is read is bin/scopelib.py.",
+  "a path in `files` is taken as that one file, not as its directory."
+ ],
+ "dirs": [
+  "fs/nfsd/",
+  "fs/lockd/",
+  "fs/nfs_common/",
+  "net/sunrpc/"
+ ],
+ "files": [],
+ "_object_files": [
+  "extraction and gcov need the .o names (the .c files in `files` are used with .o instead)."
+ ],
+ "gated_dirs": [
+  "fs/nfsd/",
+  "fs/lockd/",
+  "fs/nfs_common/",
+  "net/sunrpc/"
+ ],
+ "_scope": [
+  "the goal is **the NFS server code a remote peer reaches with an RPC request**, so the",
+  "scope is the four directories in `dirs`. The way it is judged (E2+E3 · G0 · G1 · G2 ·",
+  "bypass) does not depend on that choice.",
+  "",
+  "**what comes in by recursion**: net/sunrpc/auth_gss · net/sunrpc/xprtrdma. So neither is",
+  "listed separately (scopelib.py is where this is read - dirs recurses). The 'off profile'",
+  "mark on xprtrdma stays - being in scope while the facility (RDMA) is absent is a different axis from scope.",
+  "",
+  "**what is left out (it stays only as a boundary node)**: fs/exportfs/ · net/core/ · net/ipv4/ · net/ipv6/ · net/tls/ · net/handshake/ · net/socket.c.",
+  "fs/nfs (the client) is not included - it is not code a remote peer reaches over RPC.",
+  "the graph is **left as it is**: a path that comes through the network stack into sunrpc,",
+  "like sk_data_ready, has to be in the graph for an entry function of sunrpc to have a reach basis."
+ ],
+ "exclude_dirs": [
+  "net/sunrpc/xprtrdma/"
+ ],
+ "gcov_extra_dirs": [
+  "net/ipv4/",
+  "net/ipv6/"
+ ]
+}

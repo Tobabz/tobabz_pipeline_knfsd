@@ -1,0 +1,37 @@
+#cloud-config
+hostname: nfs-client
+users:
+  - name: p
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __LAB_SSH_PUBKEY__
+ssh_pwauth: false
+package_update: false
+_pinned_packages:
+  - nfs-common=1:2.8.5-1ubuntu1
+  - python3=3.14.3-0ubuntu2
+  - python3-venv=3.14.3-0ubuntu2
+  - git=1:2.53.0-1ubuntu1.1
+  - acl=2.3.2-2
+  - attr=1:2.5.2-4ubuntu0.1
+  - nfs4-acl-tools=0.4.2-1build1
+  - rpcbind=1.2.7-1build2
+runcmd:
+  - |
+    cat > /etc/systemd/system/lab-addr.service <<'UNIT'
+    [Unit]
+    Description=lab second NIC addresses (inside the export 10.0.0.2 10.0.0.3 fd00:1b7a::2 / outside the export 10.0.1.2 fd00:1b7a::1:2)
+    After=network-online.target
+    Wants=network-online.target
+    [Service]
+    Type=oneshot
+    RemainAfterExit=yes
+    ExecStart=/bin/bash -c 'IF2=$(ls /sys/class/net | grep -E "^(en|eth)" | sed -n 2p); ip link set $IF2 up; ip addr replace 10.0.0.2/16 dev $IF2; ip addr replace 10.0.0.3/16 dev $IF2; ip addr replace 10.0.1.2/16 dev $IF2; ip addr replace fd00:1b7a::2/64 dev $IF2; ip addr replace fd00:1b7a::1:2/64 dev $IF2 valid_lft forever preferred_lft 0'
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+    systemctl daemon-reload && systemctl enable --now lab-addr.service
+  - [ mkdir, -p, /mnt/v3, /mnt/v41 ]
+final_message: "LAB-CLIENT-READY"

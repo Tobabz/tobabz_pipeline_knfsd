@@ -1,0 +1,121 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "cand_id",
+  "control",
+  "cannot_why"
+ ],
+ "properties": {
+  "cand_id": {
+   "type": "string"
+  },
+  "control": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "additionalProperties": false,
+   "required": [
+    "args",
+    "slots",
+    "step",
+    "repeat",
+    "why"
+   ],
+   "description": "**The control variant** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args`, `slots` or `repeat` (`repeat` if the repetition is the trigger). If you cannot, write the reason in `cannot_why` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
+   "properties": {
+    "step": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0,
+     "description": "the step whose value is changed. The default is oracle.step"
+    },
+    "args": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "description": "the **fields to change to a normal value** in the control. A field name writes an op by name (`ops[OP_READ].count`). It is **an array of pairs**, since the strict schema does not take an object of arbitrary keys",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "path",
+       "value"
+      ],
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "value": {
+        "type": [
+         "string",
+         "number",
+         "integer",
+         "boolean",
+         "null"
+        ],
+        "description": "the normal value. It has to **differ** from the one the trigger puts in"
+       }
+      }
+     }
+    },
+    "slots": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "description": "the seed slots to change in the control (name -> normal value), an array of pairs",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name",
+       "value"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "value": {
+        "type": [
+         "string",
+         "number",
+         "integer",
+         "boolean",
+         "null"
+        ],
+        "description": "the normal value. It has to **differ** from the one the trigger puts in"
+       }
+      }
+     }
+    },
+    "why": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "why that value is a normal one"
+    },
+    "repeat": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1,
+     "description": "it puts **the repeat count of that step** back to a normal value (the step `step` points at). If the trigger is something that builds up with repetition (a leak at repeat=128, say), this is the control - 1 or more, and smaller than the trigger's. Use it when there is no field to change with `args` or `slots`."
+    }
+   }
+  },
+  "cannot_why": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "the reason a control **cannot** be declared. Write it only when control is left null - that pair goes through the confirming run with 'no control', and if the lab produces the same signature it cannot be confirmed"
+  }
+ }
+}

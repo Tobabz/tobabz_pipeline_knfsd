@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cand_id",
+    "answer",
+    "location",
+    "why"
+  ],
+  "properties": {
+    "cand_id": {
+      "type": "string"
+    },
+    "answer": {
+      "type": "string",
+      "enum": [
+        "moved",
+        "keep",
+        "unknown"
+      ]
+    },
+    "location": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "line",
+        "quote"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "quote": {
+          "type": "string"
+        }
+      }
+    },
+    "why": {
+      "type": "string"
+    }
+  }
+}

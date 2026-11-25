@@ -1,0 +1,4 @@
+name: prep/s0
+version: 0.0.1
+dependencies:
+  codeql/cpp-all: "*"

@@ -1,0 +1,6 @@
+typedef FSINFOargs FSINFO3args;
+const NFS3_FHSIZE = 64;
+const NFS3_COOKIEVERFSIZE = 8;
+const NFS3_CREATEVERFSIZE = 8;
+const NFS3_WRITEVERFSIZE = 8;
+const MNT_OK = 0;

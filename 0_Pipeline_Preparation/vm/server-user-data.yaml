@@ -1,0 +1,65 @@
+#cloud-config
+hostname: nfs-server
+users:
+  - name: p
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __LAB_SSH_PUBKEY__
+ssh_pwauth: false
+package_update: true
+packages:
+  - nfs-kernel-server
+write_files:
+  - path: /etc/exports
+    content: |
+      /srv/nfs 10.0.0.0/24(rw,sync,no_subtree_check)
+      /srv/nfs fd00:1b7a::/120(rw,sync,no_subtree_check)
+  - path: /etc/netplan/99-lab.yaml
+    permissions: '0600'
+    content: |
+      network:
+        version: 2
+        ethernets:
+          lab:
+            match:
+              name: en*
+            dhcp4: false
+            addresses: [10.0.0.1/16, 'fd00:1b7a::1/64']
+  - path: /usr/local/bin/lab-status
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      echo "### kernel";        uname -r
+      echo "### versions";      cat /proc/fs/nfsd/versions 2>/dev/null
+      echo "### portlist";      cat /proc/fs/nfsd/portlist 2>/dev/null
+      echo "### threads";       cat /proc/fs/nfsd/threads 2>/dev/null
+      echo "### exports";       exportfs -v
+      echo "### services";      systemctl is-active nfs-server nfs-mountd rpc-statd rpcbind nfsdcld rpc-gssd tlshd 2>&1 | paste -sd' '
+      echo "### gcov";          test -d /sys/kernel/debug/gcov && echo present || echo ABSENT
+      echo "### rpcinfo";       rpcinfo -p 2>/dev/null | head -30
+runcmd:
+  - [ bash, -c, "tar xzf /dev/vdb -C / && depmod -a $(uname -r)" ]
+  - [ mkdir, -p, /srv/nfs ]
+  - [ chmod, '0777', /srv/nfs ]
+  - |
+    cat > /etc/systemd/system/lab-addr.service <<'UNIT'
+    [Unit]
+    Description=lab second NIC address (IPv4 10.0.0.1/16 + IPv6 fd00:1b7a::1/64)
+    After=network.target
+    [Service]
+    Type=oneshot
+    RemainAfterExit=yes
+    ExecStart=/bin/bash -c 'IF2=$(ls /sys/class/net | grep -E "^(en|eth)" | sed -n 2p); ip link set $IF2 up; ip addr replace 10.0.0.1/16 dev $IF2; ip addr replace fd00:1b7a::1/64 dev $IF2'
+    [Install]
+    WantedBy=multi-user.target
+    UNIT
+    systemctl daemon-reload && systemctl enable --now lab-addr.service
+  - [ rm, -f, /etc/netplan/99-lab.yaml ]
+  - [ exportfs, -ra ]
+  - [ systemctl, restart, nfs-server ]
+  - [ bash, -c, "sleep 3; systemctl is-active nfs-server || journalctl -u nfs-server -n 30 --no-pager" ]
+  - [ mount, -t, debugfs, none, /sys/kernel/debug ]
+  - [ bash, -c, "lab-status > /var/log/lab-status.txt 2>&1" ]
+final_message: "LAB-SERVER-READY"

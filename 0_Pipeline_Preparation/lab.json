@@ -1,0 +1,209 @@
+{
+ "topology": {
+  "server": "10.0.0.1",
+  "in_export": "10.0.0.2",
+  "in_export2": "10.0.0.3",
+  "out_of_export": "10.0.1.2",
+  "server6": "fd00:1b7a::1",
+  "in_export6": "fd00:1b7a::2",
+  "out_of_export6": "fd00:1b7a::1:2",
+  "link": "virtio-net socket: the server listens, the client connects",
+  "_prefixes": "the link is wide and the export narrow - IPv4 link 10.0.0.0/16 · export 10.0.0.0/24, IPv6 link fd00:1b7a::/64 · export fd00:1b7a::/120. So an out_of_export address is **on the same link** and still maps to no export. The IPv6 side mirrors the IPv4 structure exactly."
+ },
+ "guest": {
+  "user": "p",
+  "host": "127.0.0.1",
+  "lab_dir": "/home/p/lab",
+  "ssh_opts": [
+   "-o",
+   "BatchMode=yes",
+   "-o",
+   "StrictHostKeyChecking=no",
+   "-o",
+   "UserKnownHostsFile=/dev/null",
+   "-o",
+   "LogLevel=ERROR",
+   "-o",
+   "ConnectTimeout=10",
+   "-o",
+   "ServerAliveInterval=15",
+   "-o",
+   "ServerAliveCountMax=4"
+  ],
+  "cmd_timeout_s": 900
+ },
+ "export": {
+  "path": "/srv/nfs",
+  "file": "lf",
+  "files": {
+   "primary": "lf",
+   "clean": "lk2",
+   "wronly": "wo"
+  },
+  "xattrs": {
+   "lf": {
+    "user.t": "1"
+   }
+  },
+  "auth": "sys",
+  "caller_name": "nfs-client",
+  "uid": 0,
+  "gid": 0,
+  "modes": {
+   "lf": "0644 65534:65534",
+   "lk2": "0644 65534:65534",
+   "wo": "0622 0:0"
+  }
+ },
+ "constraints": [
+  "there are **two** exports - measured with `exportfs -v`: `/srv/nfs 10.0.0.0/24` and `/srv/nfs [fd00:1b7a::]/120` (both effectively secure,root_squash,sec=sys). The same path exported to two networks with the same options. **There are three addresses inside the export**: 10.0.0.2 · 10.0.0.3 · fd00:1b7a::2.",
+  "lockd uses **a different port per address family** - measured `nlockmgr` tcp=35995 / tcp6=38737, udp=35305 / udp6=37710 (random each boot). Sending to an IPv6 port that was looked up over IPv4 gives connection refused, which must not be recorded as a measurement. rpcbind also registers **only RPCB v3 and v4** for tcp6 and udp6, so PMAP v2 (`rpclib.getport`) cannot ask for a v6 port - use `rpclib.getaddr` (RPCB v3 GETADDR). And GETADDR answers for **the transport the query arrived on**, not the netid in the argument (RFC 1833), so a udp port has to be asked for **over UDP** (measured: asking for netid=udp6 over TCP returns the tcp6 port).",
+  "nfsd listens on 2049 over both IPv4 and IPv6 (`ss`: 0.0.0.0:2049 and [::]:2049). An export clause **does not use brackets** - `exportfs -ra` accepts `[fd00:1b7a::]/120` and `exportfs -v` prints it back, but rpc.mountd cannot match it through and ip_map becomes `-no-domain-` (measured; a form that fails quietly). `fd00:1b7a::/120` is the right one.",
+  "IPv6 has **consumers that cannot choose their source address**. A kernel mount cannot be given a source, and `clientaddr=` is only the NFSv4 callback address. So the out-of-export v6 address (fd00:1b7a::1:2) is left **deprecated** (preferred_lft 0) so the kernel does not pick it as the default source - a raw probe binds it explicitly instead. It is the same effect as 10.0.0.2 being primary on the IPv4 side.",
+  "an out_of_export address maps to no export. A request from that source is refused at the client mapping (`svc_set_client` - S0's G1 gate) and **does not reach one line of the service code**. The measured result is the RPC refusal `denied:auth`.",
+  "so a candidate whose gate is G1 or G2 cannot be driven from an out_of_export identity - a step sent from it never reaches the target function and the measurement is thrown away. out_of_export is for G0 (bypass) candidates only, which are reached **before** the mapping.",
+  "lockd's `nlm_host` is **per IP** - the match at `fs/lockd/host.c:387-403` looks only at the address, proto, version and srcaddr, `rpc_cmp_addr` compares the IP without the port, and `caller_name` is not looked at. So **a different `caller_name` from the same address is still one host to the server.** **There are three addresses inside the export** (10.0.0.2 · 10.0.0.3 · fd00:1b7a::2), which become different `nlm_host` entries, so a candidate that needs several hosts can be driven. Changing only `caller_name` from one address does not work.",
+  "the files inside the export are `lf` (the main one) and `lk2` (for the control) - see `files`. They have the same permissions (`-rw-r--r-- 65534:65534`) and both are 0 bytes. **An \"empty nlm_file cache\" still cannot be expressed** - there is no way to empty the server's cache."
+ ],
+ "capabilities": {
+  "callback_soft_timeout_s": 70,
+  "callback_listener": false,
+  "distinct_hosts_by_caller_name": false,
+  "distinct_hosts_by_address": true,
+  "ipv6": true,
+  "fault_injection": {
+   "failslab": true,
+   "fail_function": true,
+   "slab_nomerge": true,
+   "stacktrace_filter": false
+  }
+ },
+ "fh_methods": {
+  "nfs3_lookup": "MOUNT v3 MNT then NFSv3 LOOKUP. Variable length, measured 36 bytes for a regular file on this export. Use for nlm4 and nfs4.",
+  "mount_root": "MOUNT v3 MNT only. Directory handle, 28 bytes.",
+  "nfs2_form": "MOUNT v1 MNT for the fsid plus NFSv3 LOOKUP for the fileid, spliced into a 32-byte NFSv2-form handle. Required for nlm1 and nlm3: fs/lockd/svcproc.c:31 NLM3_FHSIZE is 32 and :120 rejects any other length. Measured: nlm3 SHARE returns LCK_GRANTED with this handle and LCK_DENIED_NOLOCKS with a 36-byte one."
+ },
+ "kernels": {
+  "gcov": {
+   "version": "7.3.1",
+   "enabled": true,
+   "srv_mac": "52:54:00:1b:7a:01",
+   "cli_mac": "52:54:00:1b:7a:02",
+   "srv_ssh": 2222,
+   "cli_ssh": 2223,
+   "link": 19000,
+   "srv_mem_mb": 2560,
+   "gcov": true,
+   "oracle_match": [],
+   "kmemleak": false,
+   "fault_injection": false,
+   "lab_phase": 0
+  },
+  "kasan": {
+   "version": "7.3.1-kasan",
+   "enabled": true,
+   "workers": [
+    {
+     "tag": "kasan",
+     "srv_mac": "52:54:00:1b:7a:11",
+     "cli_mac": "52:54:00:1b:7a:12",
+     "srv_ssh": 2224,
+     "cli_ssh": 2226,
+     "link": 19001
+    }
+   ],
+   "srv_mac": "52:54:00:1b:7a:11",
+   "cli_mac": "52:54:00:1b:7a:12",
+   "srv_ssh": 2224,
+   "cli_ssh": 2226,
+   "link": 19001,
+   "srv_mem_mb": 6144,
+   "gcov": false,
+   "oracle_match": [
+    "KASAN:",
+    "UBSAN:",
+    "WARNING:",
+    "refcount_t:"
+   ],
+   "trials": 1,
+   "cmdline_extra": [
+    "kasan_multi_shot",
+    "slab_nomerge"
+   ],
+   "kmemleak": true,
+   "fault_injection": true,
+   "lab_phase": 1
+  },
+  "kcsan": {
+   "version": "7.3.1-kcsan",
+   "enabled": true,
+   "srv_mac": "52:54:00:1b:7a:21",
+   "cli_mac": "52:54:00:1b:7a:22",
+   "srv_ssh": 2225,
+   "cli_ssh": 2227,
+   "link": 19002,
+   "srv_mem_mb": 6144,
+   "gcov": false,
+   "oracle_match": [
+    "KCSAN:",
+    "WARNING:",
+    "refcount_t:"
+   ],
+   "trials": 3,
+   "runtime_tuning": {
+    "udelay_task": 3000,
+    "skip_watch": 4000,
+    "_not_tunable": "CONFIG_KCSAN_ASSUME_PLAIN_WRITES_ATOMIC=y · CONFIG_KCSAN_REPORT_VALUE_CHANGE_ONLY=y (measured in the .config). Both reduce reporting, and Kconfig makes them `depends on !KCSAN_STRICT`, so they cannot be changed at runtime - changing them means a rebuild. These two are **report filters** and have nothing to do with the delay (`lib/Kconfig.kcsan`). Raising the delay still leaves 'assume plain writes are atomic' and 'report only when the value changed' filtering."
+   },
+   "kmemleak": false,
+   "fault_injection": false,
+   "lab_phase": 1
+  },
+  "kmsan": {
+   "version": "7.3.1-kmsan",
+   "enabled": true,
+   "srv_mac": "52:54:00:1b:7a:31",
+   "cli_mac": "52:54:00:1b:7a:32",
+   "srv_ssh": 2228,
+   "cli_ssh": 2229,
+   "link": 19003,
+   "srv_mem_mb": 8192,
+   "gcov": false,
+   "kmemleak": false,
+   "fault_injection": false,
+   "lab_phase": 2,
+   "oracle_match": [
+    "KMSAN:",
+    "BUG: KMSAN:"
+   ],
+   "trials": 1
+  }
+ },
+ "gcov": {
+  "debugfs": "/sys/kernel/debug/gcov",
+  "build_prefix": ""
+ },
+ "vcpus": {
+  "server": 2,
+  "client": 2
+ },
+ "oracle_policy": {
+  "kinds": [
+   "sanitizer",
+   "assert",
+   "probe",
+   "leak",
+   "inject",
+   "log"
+  ]
+ },
+ "server_concurrency": {
+  "lockd_threads": 1,
+  "_lockd_why": "`fs/lockd/svc.c:351` `svc_set_num_threads(serv, 0, 1)` - lockd has **one** service thread, and its main loop is serial too. So **NLM requests never run concurrently inside the server.** Giving two NLM steps the same overlap overlaps only the transfer; the server handles them one after the other.",
+  "concurrent_with_nlm": [
+   "nfsd",
+   "rpciod"
+  ],
+  "_concurrent_why": "two contexts **really do run** concurrently with the lockd thread: (1) an nfsd thread (an NFS request for the same file) and (2) rpciod (the completion of a server-side NLM callback - `fs/lockd/svclock.c:937-945`; the server-side host RPC is soft, so per `fs/lockd/host.c:495-501` it completes after the timeout even with no listener). A race candidate has to be paired with one of these two."
+ }
+}

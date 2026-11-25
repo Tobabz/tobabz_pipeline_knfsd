@@ -1,0 +1,850 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "cand_id",
+  "contend",
+  "fh",
+  "identity",
+  "mutation",
+  "oracle",
+  "oracle_steps",
+  "repeat_blocks",
+  "slots",
+  "steps",
+  "teardown"
+ ],
+ "properties": {
+  "cand_id": {
+   "type": "string"
+  },
+  "fh": {
+   "type": "string",
+   "enum": [
+    "nfs3_lookup",
+    "mount_root",
+    "nfs2_form"
+   ]
+  },
+  "identity": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "caller_name",
+     "src",
+     "port"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "caller_name": {
+      "type": "string"
+     },
+     "src": {
+      "type": "string",
+      "enum": [
+       "in_export",
+       "in_export2",
+       "out_of_export"
+      ],
+      "description": "the source address. in_export = the default post-auth address. in_export2 = **the second in-export address** - since nlm_host matching is per IP (fs/lockd/host.c:387-403) it is the only way to look like a different host to the server (caller_name is not looked at). out_of_export = a pre-auth address, refused at the client mapping."
+     },
+     "port": {
+      "type": "string",
+      "enum": [
+       "privileged",
+       "unprivileged"
+      ]
+     }
+    }
+   }
+  },
+  "slots": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "steps": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "action",
+     "args",
+     "as",
+     "auth",
+     "conn",
+     "expect",
+     "gss_token",
+     "ops",
+     "overlap",
+     "proc",
+     "prog",
+     "repeat",
+     "timeout_s",
+     "reply",
+     "cb_reply"
+    ],
+    "properties": {
+     "as": {
+      "type": "string"
+     },
+     "conn": {
+      "type": "string"
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "path",
+        "value"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "value": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "expect": {
+      "type": "string"
+     },
+     "overlap": {
+      "type": "string"
+     },
+     "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+     },
+     "prog": {
+      "type": "string",
+      "description": "the RPC program this step sends (nfs3 · nlm4 · nfs4.0 ...). If it is the same as the record's trigger, write it as it is, and **another procedure that reaches the same target function is allowed too.** An empty string uses what the record's trigger wrote."
+     },
+     "proc": {
+      "type": "string",
+      "description": "the procedure this step sends (NFSPROC3_LOOKUP · NLMPROC4_LOCK ...). Use only a name from the 'fields these steps use' table above. An empty string uses what the record's trigger wrote."
+     },
+     "ops": {
+      "type": "array",
+      "description": "**the list of operations of an NFSv4 COMPOUND step.** It is non-empty only when proc is COMPOUND. The OP_* of NFSv4 are not procedures but operations inside a COMPOUND - set the step's proc to COMPOUND and put the op in here. One step = one RPC still holds. In 4.1 and 4.2 the first op has to be OP_SEQUENCE (the session), and the COMPOUND that makes the session is kept separate with EXCHANGE_ID and CREATE_SESSION.",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "op",
+        "expect"
+       ],
+       "properties": {
+        "op": {
+         "type": "string",
+         "description": "the OP_* name (only one from the 'COMPOUND op' table above)"
+        },
+        "expect": {
+         "type": "string",
+         "description": "the status that op will return. An empty string if unknown - the status of the whole COMPOUND is the first failing op's, so it is looked at per op"
+        }
+       }
+      }
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "",
+       "open",
+       "close",
+       "reset",
+       "reconnect",
+       "listen",
+       "await_callback",
+       "wait"
+      ],
+      "description": "**a connection-action step.** When it is non-empty this step sends no RPC and shakes the transport layer instead - open (opens a connection by that name; with repeat N, N of them), close (FIN), reset (RST), reconnect (closes it and opens it again). Then proc, args, ops and expect are left empty (prog is used only to pick the port of an open or reconnect). Since nfsd carries state per connection (a 4.1 session is bound to the connection, and nlm_host and nfsd4_conn are cleaned up when it breaks), this is an input that drives server state. listen = **it opens a port to receive the server's callbacks and registers with the local rpcbind** (prog picks the program and version; the server asks rpcbind to find the callback port). wait = **it stops right there** - here `repeat` is **in seconds** (1-256). Use it for a hypothesis where sending nothing while the server's timers, expiries or GC run (lock retries · cache lifetime · host GC) is the input. The total wait of one run is capped (120 seconds by default). await_callback = it waits for one callback and **answers it** (a call the server makes to the client, like an NLM GRANTED_MSG). A hypothesis about a blocked lock being released is written in the order listen -> lock -> block -> release -> await_callback."
+     },
+     "auth": {
+      "type": "string",
+      "enum": [
+       "",
+       "sys",
+       "null",
+       "tls",
+       "gss_init"
+      ],
+      "description": "the **RPC credential** of this step. Empty or sys is AUTH_SYS (the default). null = with no credential. tls = an AUTH_TLS NULL probe (RFC 9289). gss_init = an RPCSEC_GSS INIT (RFC 2203) - it carries a token in the body. tls and gss_init attach **only to the NULL procedure**."
+     },
+     "gss_token": {
+      "type": "string",
+      "description": "the token to send when auth=gss_init (hex). Left empty, a short probe token is used. On any other step, an empty string."
+     },
+     "timeout_s": {
+      "type": [
+       "number",
+       "null"
+      ],
+      "minimum": 0,
+      "maximum": 60,
+      "description": "the seconds `await_callback` waits (25 by default). The total cap of one measurement is set by the runner"
+     },
+     "reply": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "the name of the status to return to an NLM callback (NLM4_GRANTED by default)"
+     },
+     "cb_reply": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "description": "**the answer to return to a callback**. The target is the code where the server handles this answer. Left unwritten, it returns the received values and the status is NFS4_OK.",
+      "properties": {
+       "status": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "the status of the whole CB_COMPOUND"
+       },
+       "op_status": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "the status of the op result"
+       },
+       "seq": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "description": "overrides for what CB_SEQUENCE sends back (csr_sequenceid · csr_slotid ...) **these five are the only fields that can be written** (the same ones run_harness.py fills). Leave a field null to leave it empty.",
+        "properties": {
+         "csr_sessionid": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "csr_sequenceid": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         },
+         "csr_slotid": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         },
+         "csr_highest_slotid": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         },
+         "csr_target_highest_slotid": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         }
+        },
+        "required": [
+         "csr_sessionid",
+         "csr_sequenceid",
+         "csr_slotid",
+         "csr_highest_slotid",
+         "csr_target_highest_slotid"
+        ],
+        "additionalProperties": false
+       },
+       "raw": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "pattern": "^[0-9a-fA-F]*$",
+        "description": "hex bytes used as the body as they are"
+       }
+      },
+      "required": [
+       "status",
+       "op_status",
+       "seq",
+       "raw"
+      ]
+     }
+    }
+   }
+  },
+  "teardown": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "args",
+     "as",
+     "conn",
+     "ops",
+     "proc",
+     "prog"
+    ],
+    "properties": {
+     "prog": {
+      "type": "string"
+     },
+     "proc": {
+      "type": "string"
+     },
+     "as": {
+      "type": "string"
+     },
+     "conn": {
+      "type": "string"
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "path",
+        "value"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "value": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "ops": {
+      "type": "array",
+      "description": "**the list of operations of an NFSv4 teardown** (non-empty only when proc is COMPOUND). NFSv4 has one procedure, COMPOUND, so what cleans up is an op - put only an **op that clears state**, like OP_CLOSE · OP_DELEGRETURN · OP_LOCKU · OP_FREE_STATEID · OP_DESTROY_SESSION · OP_DESTROY_CLIENTID (the single source is teardown_ok.ops in xdr/field_roles.json). For NLM, an empty array.",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "op"
+       ],
+       "properties": {
+        "op": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "mutation": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "why",
+    "axes"
+   ],
+   "properties": {
+    "why": {
+     "type": "string"
+    },
+    "axes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "kind",
+       "block",
+       "step",
+       "path",
+       "slot",
+       "values",
+       "why"
+      ],
+      "properties": {
+       "kind": {
+        "type": "string",
+        "enum": [
+         "repeat",
+         "field",
+         "slot"
+        ]
+       },
+       "block": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "steps or teardown. null if kind=slot"
+       },
+       "step": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "the step number (from 0). null if kind=slot"
+       },
+       "path": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "only when kind=field. Otherwise null"
+       },
+       "slot": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "only when kind=slot. Otherwise null"
+       },
+       "values": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "why": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "contend": {
+   "type": "array",
+   "description": "the contending step - it is not the record's path but what is sent to overlap with it. An empty array if it is not a race candidate.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "prog",
+     "proc",
+     "as",
+     "conn",
+     "at",
+     "repeat",
+     "expect",
+     "args",
+     "why"
+    ],
+    "properties": {
+     "prog": {
+      "type": "string",
+      "description": "using nfs3 overlaps **really** with an nfsd thread"
+     },
+     "proc": {
+      "type": "string"
+     },
+     "as": {
+      "type": "string"
+     },
+     "conn": {
+      "type": "string",
+      "description": "it has to **differ** from the step it overlaps"
+     },
+     "at": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "which steps entry it overlaps (from 0)"
+     },
+     "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256,
+      "description": "it has to match the repeat of the step it overlaps"
+     },
+     "expect": {
+      "type": "string",
+      "description": "the expected status of that response. An empty string if there is none"
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "path",
+        "value"
+       ],
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "value": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "why": {
+      "type": "string",
+      "description": "**what this step races with**. If it cannot be written, do not put it in"
+     }
+    }
+   }
+  },
+  "repeat_blocks": {
+   "type": "array",
+   "description": "a repeat block - it repeats from the step that builds the state through the race **as one block**. With a per-step repeat the setup does not run again, so from the second round there is nothing to race with. An empty array if it is not a race candidate.",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "from",
+     "to",
+     "times",
+     "why"
+    ],
+    "properties": {
+     "from": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "the first step that builds the state (from 0)"
+     },
+     "to": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "the last step where the race ends"
+     },
+     "times": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 256,
+      "description": "how many times to repeat it. **At most 256.** With no limit one candidate takes the round's budget, and the transcript grows into thousands of fields, which the judging prompt cannot hold."
+     },
+     "why": {
+      "type": "string",
+      "description": "**why** this range **is one block** - which step builds the state and which step races with it"
+     }
+    }
+   }
+  },
+  "oracle_steps": {
+   "type": "array",
+   "description": "**the number of the step the oracle takes as what it judges** (from 0). It is that step when the record's oracle.match names the response of a particular step, like \"fail if step 2 returns <status>\". The response of this step is **left out of the path check** and sent to the judge - taking what the kernel correctly refused as 'the harness is wrong' spends refutations. An empty array if there is only a sanitizer oracle.",
+   "items": {
+    "type": "integer",
+    "minimum": 0
+   }
+  },
+  "oracle": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "attach",
+    "control",
+    "debug",
+    "field",
+    "inject",
+    "kind",
+    "no_oracle_why",
+    "predicate",
+    "read",
+    "sanitizer",
+    "spec",
+    "step",
+    "when",
+    "why"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "sanitizer",
+      "assert",
+      "probe",
+      "leak",
+      "inject",
+      "none",
+      "log"
+     ],
+     "description": "**what it is judged by.** Success is a defect verified by a machine oracle (the rule). sanitizer=the kernel prints a report (KASAN · KCSAN · UBSAN, and a kernel WARNING or refcount_t warning belongs here too) · assert=a response assertion (the step · the response field · a comparison · the basis · **the control variant**) · probe=observing kernel state (the function to attach to · the value to read · the expected value) · leak=kmemleak (the object) · inject=it only shows with fault injection (the point to fail · which call · the return value. It is counted as a report but marked \"needs fault injection\"). **none means it cannot be judged by **any** of the five kinds, and that candidate is held back** - then write in why **why each kind does not work**. Do not filter by the kind of defect: a defect that only shows in the response is written as assert. Leave a field that is not used **null** (with kind=sanitizer, step, field, predicate, spec and control are null, and with kind=assert, sanitizer is \"none\") · kind=probe fills attach, read, when, predicate (a `probe.` or `slab.` reference), spec and control · kind=leak only needs spec filled (the verdict is made by kmemleak's baseline, the two scans and the target function) · kind=inject fills inject{target,nth,error,step}, sanitizer (which kernel prints the report) and spec · **log**=a kernel log line that fires only under the trigger (turn the debug mask of nfsd, nfs, rpc or nlm on and write the regex of that line in `match` and the modules to turn on in `debug`. It is a report only when that line does not fire under the control)"
+    },
+    "sanitizer": {
+     "type": "string",
+     "enum": [
+      "KASAN",
+      "KCSAN",
+      "UBSAN",
+      "KMSAN",
+      "none"
+     ],
+     "description": "when kind=sanitizer, **which kernel it is sent to.** The prefix picks the kernel (oracle_match in `lab.json`). KASAN=memory errors (UAF · OOB · null dereference · double free) · KCSAN=data races · UBSAN=the undefined-behaviour checks this kernel has **turned on** (array bounds · shift · bool · enum. **There is no integer overflow check** - `UBSAN_INTEGER_WRAP` is `depends on BROKEN`. Write that class as assert or probe). If kind is not sanitizer, leave it `none` · KMSAN=the use of an uninitialised value (branching on uninitialised memory, using it as a length, or sending it out of the kernel in a response). KMSAN cannot be turned on together with KASAN or KCSAN, so it is **a lab of its own** (lib/Kconfig.kmsan: `depends on !KASAN && !KCSAN`)."
+    },
+    "why": {
+     "type": "string",
+     "description": "why that oracle. If kind=none, write why each of **the five kinds** does not work"
+    },
+    "step": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0,
+     "description": "when kind=assert, **the step to judge** (from 0, the number in steps). A machine reads that step's response"
+    },
+    "field": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "when kind=assert, **the response field path**. Use a path from the \"response fields\" table below (`resp....`). `len(resp....)` works too. That path has to appear in the predicate"
+    },
+    "predicate": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "when kind=assert, **the comparison a machine computes**. Do not put natural language in it. The grammar: `<expr> <comparison> <expr>` (== != < <= > >=) or `<expr> in [<expr>, <expr>]`. A term is a number · 'a string' · a reference · len(reference), and a reference starts with resp, req, status, ops, undecoded or sent_bytes. For example: `len(resp.resok.data) <= req.count` · `status == 'NFS3ERR_INVAL'` · `resp.resok.count in [0, req.count]`. **If the expression is false, the assertion broke** The references of kind=probe: `probe.n` · `probe.first.<name>` · `probe.last.<name>` · `probe.delta.<name>` · `probe.distinct.<name>` · `probe.values.<name>` · `slab.before|after|delta`. For example: `probe.first.so_count == probe.last.so_count` · `probe.distinct.ret == 2` · `slab.delta <= 0`"
+    },
+    "spec": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "when kind=assert, the **basis** - an RFC clause number or the intent of the kernel code (file:line). An assert with no basis is refused by the static check"
+    },
+    "control": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "args",
+      "cannot",
+      "slots",
+      "step",
+      "why"
+     ],
+     "description": "**The control variant** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args` or `slots`. If you cannot, write the reason in `cannot` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
+     "properties": {
+      "step": {
+       "type": [
+        "integer",
+        "null"
+       ],
+       "minimum": 0,
+       "description": "the step whose value is changed. The default is oracle.step"
+      },
+      "args": {
+       "type": [
+        "array",
+        "null"
+       ],
+       "description": "the **fields to change to a normal value** in the control. A field name writes an op by name (`ops[OP_READ].count`). It is **an array of pairs**, since the strict schema does not take an object of arbitrary keys",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "path",
+         "value"
+        ],
+        "properties": {
+         "path": {
+          "type": "string"
+         },
+         "value": {
+          "type": [
+           "string",
+           "number",
+           "integer",
+           "boolean",
+           "null"
+          ],
+          "description": "the normal value. It has to **differ** from the one the trigger puts in"
+         }
+        }
+       }
+      },
+      "slots": {
+       "type": [
+        "array",
+        "null"
+       ],
+       "description": "the seed slots to change in the control (name -> normal value), an array of pairs",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "name",
+         "value"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "value": {
+          "type": [
+           "string",
+           "number",
+           "integer",
+           "boolean",
+           "null"
+          ],
+          "description": "the normal value. It has to **differ** from the one the trigger puts in"
+         }
+        }
+       }
+      },
+      "why": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "why that value is a normal one"
+      },
+      "cannot": {
+       "type": [
+        "string",
+        "null"
+       ],
+       "description": "the reason a control **cannot** be declared. Write it only when args and slots are left empty - written, that pair stays 'no control', and if it is a pair whose signature the lab produces too it **cannot be confirmed**"
+      }
+     }
+    },
+    "attach": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "when kind=probe, **where it attaches**: `kprobe:<function>` · `kretprobe:<function>` · `tracepoint:<subsys>:<name>` · `slab:<cache name>`. It attaches through the server guest's tracefs `kprobe_events` (no new tool goes in). `slab:` reads the active object count of /proc/slabinfo before and after the run"
+    },
+    "read": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "description": "when kind=probe, **the values to read**. An empty array for `slab:`. expr: `$retval` (kretprobe) · `arg0`...`arg5` · `arg0-><struct>.<field>` (the offset is taken from the build output by a machine with pahole - do not write it by hand) · a tracefs expression as it is",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name",
+       "expr"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "the name to use in the expression, as in `probe.first.<name>`"
+       },
+       "expr": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "when": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0,
+     "description": "when kind=probe, **the step the observation happens at** (from 0). The verdict is computed over all the hits of that run - `probe.first` is before the work and `probe.last` after it"
+    },
+    "inject": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "additionalProperties": false,
+     "required": [
+      "target",
+      "nth",
+      "error",
+      "step"
+     ],
+     "description": "when kind=inject, **what to fail.** This does not judge - it sets the injection up and sees **whether the kernel in the sanitizer field prints a report**. If a report comes out it is counted separately as `needs fault injection`. It is not set up on the control run (the same input, with no injection)",
+     "properties": {
+      "target": {
+       "type": "string",
+       "description": "the **function** to fail (only one in the kernel's ALLOW_ERROR_INJECTION list - a machine compares it with `0_/evidence/error_inject.<kernel>.txt`) or a **slab cache name** (it fails that cache only)"
+      },
+      "nth": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "**which call** to fail (from 1). On the kernel knob it is space=nth-1 and times=1 - it fails once only"
+      },
+      "error": {
+       "type": [
+        "integer",
+        "string"
+       ],
+       "description": "for a function, the **return value** (negative. -12=-ENOMEM · -5=-EIO · -28=-ENOSPC). For a slab it is unused, but leave it 0"
+      },
+      "step": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "the **trigger step** the injection has to happen at"
+      }
+     }
+    },
+    "no_oracle_why": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "sanitizer",
+      "assert",
+      "probe",
+      "leak",
+      "inject"
+     ],
+     "description": "**fill this only when kind=none** - one line per kind on why it does not work. For another kind, leave the five fields empty strings. A machine compares these reasons with **the measured lab facts**: the injection point list (ALLOW_ERROR_INJECTION) · the lab's slab caches · kmemleak being on · which sanitizer labs are on · the number of response fields of that procedure. On a disagreement that fact is attached and it asks again - it does not question reasoning.",
+     "properties": {
+      "sanitizer": {
+       "type": "string",
+       "description": "why it cannot be seen with sanitizer (one line)"
+      },
+      "assert": {
+       "type": "string",
+       "description": "why it cannot be seen with assert (one line)"
+      },
+      "probe": {
+       "type": "string",
+       "description": "why it cannot be seen with probe (one line)"
+      },
+      "leak": {
+       "type": "string",
+       "description": "why it cannot be seen with leak (one line)"
+      },
+      "inject": {
+       "type": "string",
+       "description": "why it cannot be seen with inject (one line)"
+      }
+     }
+    },
+    "debug": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "nfsd",
+       "nfs",
+       "rpc",
+       "nlm"
+      ]
+     },
+     "description": "**only when kind=log.** The kernel debug masks to turn on (the `sunrpc.<module>_debug` sysctls). Pick narrowly - turning them all on floods the log and shakes the verdict. An empty array for another kind."
+    }
+   }
+  }
+ }
+}
