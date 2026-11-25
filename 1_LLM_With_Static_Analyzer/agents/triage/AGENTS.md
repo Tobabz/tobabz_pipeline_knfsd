@@ -82,7 +82,7 @@ that is the most valuable thing on the list. **Always put a function carrying `g
 a `bypass` into a bundle** — that is exactly what this project is looking for.
 
 `e3: confirmed` means execution was actually observed, which makes downstream verification
-easier. `e3: unconfirmed` means it never ran across the 18 probes, and that is **not** a
+easier. `e3: unconfirmed` means it never ran across any of the probe sets, and that is **not** a
 claim of unreachability — we may simply not have sent the right request yet. `cov` gives
 line and branch coverage; low branch coverage means many paths were never exercised.
 `prog` and `ops` say which RPC program and operation reach it. `reached_by` names the probes

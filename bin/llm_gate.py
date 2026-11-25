@@ -4,10 +4,9 @@
 Every codex call (S1 · the S2 generation · the S3 feedback · the control · the relocation) goes through this gate.
 The gate looks at **one round HALT file** before calling, and counts the result after calling.
 
-Why there has to be one (measured): a control call stopped at the limit at 11:57Z and
-wrote `out/control/HALT.json`, but the S3 feedback only looks at its own directory, so it
-made 77 more calls between 12:02 and 12:56Z - every one refused by the same limit. With a stop mark
-per stage, one stage's stop does not become the round's stop.
+Why there has to be one: a stop mark per stage closes only that stage, so the
+other stages keep calling into the same refusal until they reach their own
+limits.  One mark per round stops all of them at the first refusal.
 
   llm_gate.py check  --at <path> [--stage S]     before calling. 3 if it is HALT
   llm_gate.py note   <rc> --at <path> [...]      after calling. 3 if it closed

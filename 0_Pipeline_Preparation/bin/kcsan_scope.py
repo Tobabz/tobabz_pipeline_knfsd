@@ -9,9 +9,8 @@
 
     `CONFIG_KCSAN=y` instruments the **whole kernel**, and the S0 scope is about
     1% of this tree's .c files.  Watchpoints installed in the other 99% take the
-    `udelay_task` delay with them: a measured round spent 26.5 s per run against
-      4.0 s for the same harness under kasan, and one out-of-scope function
-        accounted for most of its out-of-scope reports.
+    `udelay_task` delay with them, which slows every run and fills the log
+    with reports from code the round is not about.
       
     
 

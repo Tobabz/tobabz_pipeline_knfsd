@@ -27,7 +27,7 @@ One line per function in this range. Fields not listed were not measured.
 Legend: `gate` G0 = a peer absent from the export reaches it, G1 = client mapping must pass,
 G2 = every path goes through the export and file-handle checks. `bypass` = a mechanism that
 reaches it before authentication. `e3` confirmed = execution observed, unconfirmed = never
-ran across the 18 probes, which is not a claim of unreachability. `cov` = [line %, branch %].
+ran across any of the probe sets, which is not a claim of unreachability. `cov` = [line %, branch %].
 `reach` direct/table = strong static evidence, approx = function-pointer approximation.
 `probes` = the probe sets that reached it. Flags: `unpriv_ok`, `via_generic`, `async`,
 `background`.

@@ -81,8 +81,8 @@ kernel in a VM under gcov with probes. If you re-derive them yourself you will b
 export and file-handle checks. A non-null `bypass` means there is a mechanism that reaches
 the code before authentication: `null_proc` (the NULL procedure skips client mapping) or
 `lockd_is_callback`. `phase` is `pre` or `post` authentication. `e3` is `confirmed` when
-execution was actually observed and `unconfirmed` when it never ran across the 18-probe
-set. `cov` is line and branch coverage for the function, as percentages. `reach` of
+execution was actually observed and `unconfirmed` when it never ran across any of the
+probe sets. `cov` is line and branch coverage for the function, as percentages. `reach` of
 `direct` or `table` means the static evidence is strong; `approx` means it came from a
 function-pointer approximation. `via_generic` true means that approximation passes through
 a field shared across subsystems, so trust the reaching path less. `reached_by` names the
