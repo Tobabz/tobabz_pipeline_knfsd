@@ -85,7 +85,7 @@
  },
  "kernels": {
   "gcov": {
-   "version": "7.3.1",
+   "version": "7.4-rc4",
    "enabled": true,
    "srv_mac": "52:54:00:1b:7a:01",
    "cli_mac": "52:54:00:1b:7a:02",
@@ -100,7 +100,7 @@
    "lab_phase": 0
   },
   "kasan": {
-   "version": "7.3.1-kasan",
+   "version": "7.4-rc4-kasan",
    "enabled": true,
    "workers": [
     {
@@ -135,7 +135,7 @@
    "lab_phase": 1
   },
   "kcsan": {
-   "version": "7.3.1-kcsan",
+   "version": "7.4-rc4-kcsan",
    "enabled": true,
    "srv_mac": "52:54:00:1b:7a:21",
    "cli_mac": "52:54:00:1b:7a:22",
@@ -160,7 +160,7 @@
    "lab_phase": 1
   },
   "kmsan": {
-   "version": "7.3.1-kmsan",
+   "version": "7.4-rc4-kmsan",
    "enabled": true,
    "srv_mac": "52:54:00:1b:7a:31",
    "cli_mac": "52:54:00:1b:7a:32",

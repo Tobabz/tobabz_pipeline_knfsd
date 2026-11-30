@@ -32,6 +32,10 @@ ran across any of the probe sets, which is not a claim of unreachability. `cov` 
 `probes` = the probe sets that reached it. Flags: `unpriv_ok`, `via_generic`, `async`,
 `background`.
 
+<!-- TRIAGE_SLOT_BEGIN id=focus -->
+{{slot_focus}}
+<!-- TRIAGE_SLOT_END id=focus -->
+
 ## Task
 
 Emit one JSON object, matching the schema in AGENTS.md. Nothing outside the JSON.

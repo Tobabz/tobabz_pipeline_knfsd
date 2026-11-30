@@ -58,6 +58,7 @@ snapshot)
   tar czf "$TGZ.tmp" -C "$QLOUT" $(printf '%s.csv ' "${CSVS[@]}") || die "tar failed"
   mv "$TGZ.tmp" "$TGZ"
   log "snapshot -> $TGZ ($(du -h "$TGZ" | cut -f1)) · $MAN"
+  bash "$0" derive || die "cannot derive the extraction evidence"
   ;;
 restore)
   [ -f "$TGZ" ] || die "$TGZ is missing"

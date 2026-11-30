@@ -11,7 +11,7 @@ PREP = os.environ.get(
     "PREP", str(pathlib.Path(__file__).resolve().parents[2] / "0_Pipeline_Preparation"))
 XDRGEN = os.environ.get(
     "XDRGEN", str(pathlib.Path(os.environ.get("KERNEL_SRC")
-                               or pathlib.Path(PREP) / "work/src/linux-7.3.1")
+                               or pathlib.Path(PREP) / "work/src/linux-7.4-rc4")
                   / "tools/net/sunrpc/xdrgen"))
 
 BUILTIN = {

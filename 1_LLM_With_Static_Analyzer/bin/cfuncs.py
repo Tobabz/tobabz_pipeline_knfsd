@@ -151,7 +151,7 @@ def _verify(prep: str):
 
     rows = [json.loads(l) for l in open(f"{prep}/surface.jsonl")]
     src = pathlib.Path(prep) / (os.environ.get("KERNEL_SRC")
-                            or "work/src/linux-7.3.1")
+                            or "work/src/linux-7.4-rc4")
     byfile = {}
     for r in rows:
         if r["line"]:

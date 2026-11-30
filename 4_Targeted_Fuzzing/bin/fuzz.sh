@@ -2445,7 +2445,8 @@ for _r in _ajudged:
                 "control_compared": _LKR.get("control_compared"),
                 "why": _o.get("why"),
                 "_why": "**it is a leak kmemleak counted** (not a sanitizer report). It is an object that "
-                        "stayed in both scans and was not in the baseline, and the strand was told "
+                        "was in the final scan (which confirms suspects with two internal passes), "
+                        "was not in the baseline, and the strand was told "
                         "by the **allocation stack**.",
             })
             _afile_new[_kind] += 1
@@ -2544,7 +2545,7 @@ if d.get("verdict") == "reported" and \
                 if r.get("oracle_kind") == "leak"])
     if _nlk:
         _parts.append(
-            f"**{_nlk} kmemleak leaks** - they stay in both scans and the allocation stack goes through the target "
+            f"**{_nlk} kmemleak leaks** - they remain in the final scan and the allocation stack goes through the target "
             f"function (baseline objects {_lk.get('baseline_objects', 0)} · "
             f"variants compared with the control {_lk.get('control_compared', 0)})")
     if (d.get("leak_slab") or {}).get("verdict") == "reported":

@@ -2,7 +2,7 @@
 set -uo pipefail
 PREP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W="$PREP/work"
-SRC="${KERNEL_SRC:-$W/src/linux-7.3.1}"
+SRC="${KERNEL_SRC:-$W/src/linux-7.4-rc4}"
 K="${1:?kernel name (gcov)}"
 case "$K" in
   gcov) ;;

@@ -21,7 +21,7 @@ ready-made S0 map is included, so you can start at S1.
 
 - Linux host, `bash` 5, `python3` 3.12, `git`, `clang`/`llvm`, GNU `time` (`/usr/bin/time`)
 - `qemu-system-x86_64`, `qemu-img`; about 20 GB RAM for two labs at once (sizes in `lab.json`)
-- Kernel source at `0_Pipeline_Preparation/work/src/linux-7.3.1`, or set `KERNEL_SRC`
+- Kernel source at `0_Pipeline_Preparation/work/src/linux-7.4-rc4`, or set `KERNEL_SRC`
 - Ubuntu cloud image at `0_Pipeline_Preparation/work/vm/resolute-cloudimg.img`
 - CodeQL CLI 2.27.x at `0_Pipeline_Preparation/work/codeql/codeql/codeql` (only to rebuild S0)
 - `codex` CLI on `PATH`, logged in (all LLM calls go through it)
@@ -113,6 +113,19 @@ python3 run.py --check                                       # check closed roun
 ```
 
 `run.py` is restartable: the same command continues an interrupted round.
+
+Between two rounds, build the deterministic hypothesis conclusions and S0 gaps from a
+closed round (this makes no LLM call):
+
+```sh
+python3 bin/round_meta.py runs/round-N
+# writes runs/round-N/meta/{conclusions.jsonl,s0_blanks.jsonl,manifest.json}
+python3 bin/run_meta.py runs/round-N
+# calls the meta agent once and writes meta/{commands,check.json,next/,history.jsonl,result.json}
+```
+
+Starting round N+1 uses round N's `meta/next` template. If `meta/result.json` is absent,
+`run.py` runs this post-round meta step first; round 1 always uses v0.
 
 Confirm reported pairs (no traffic, control, harness alone, trigger):
 

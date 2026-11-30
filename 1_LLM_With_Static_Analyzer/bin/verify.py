@@ -29,7 +29,7 @@ import provenance
 HERE = pathlib.Path(__file__).resolve().parent
 S1 = HERE.parent
 PREP = S1.parent / "0_Pipeline_Preparation"
-SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 
 _T = {}
 
@@ -170,6 +170,19 @@ def cmd_triage(args):
                 rep.bad("gave the whole file as a bundle", w, f"{span}/{len(L)} lines")
             if not b.get("hypothesis"):
                 rep.bad("the hypothesis is empty", w, "")
+            priority = b.get("priority") or {}
+            for axis in ("attacker_control", "evidence", "impact"):
+                item = priority.get(axis) or {}
+                score = item.get("score")
+                if (isinstance(score, bool) or not isinstance(score, int)
+                        or not 1 <= score <= 3):
+                    rep.bad("a priority score is outside 1..3", w,
+                            f"{axis}={score!r}", blocking=True)
+                reason = item.get("reason")
+                if (not isinstance(reason, str) or not reason.strip()
+                        or "\n" in reason or "\r" in reason):
+                    rep.bad("a priority reason is empty or multiline", w, axis,
+                            blocking=True)
 
     covered = set()
     for f in outputs(args.dir):
@@ -312,6 +325,13 @@ def cmd_reuse(args):
         if r.get("sha256_old") != r.get("sha256_new"):
             bad.append(f"{r.get('out')}: the old and new hashes differ "
                        f"({r.get('sha256_old')} ≠ {r.get('sha256_new')})")
+            continue
+        used = r.get("template_used") or {}
+        current = r.get("template_current") or {}
+        if (not used.get("agents_hash")
+                or used.get("agents_hash") != current.get("agents_hash")):
+            bad.append(f"{r.get('out')}: the assembled AGENTS.md hashes differ or are missing "
+                       f"({used.get('agents_hash')} ≠ {current.get('agents_hash')})")
             continue
         if not (d / str(r.get("out"))).is_file():
             bad.append(f"{r.get('out')}: it is written down but the copied output is not there")

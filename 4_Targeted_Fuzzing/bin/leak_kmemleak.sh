@@ -56,14 +56,14 @@ lk_positive() {
   bash "$PREP/vm/run-lab.sh" recycle "${LAB_WORKER_TAG:-$KERNEL}" \
     >/dev/null 2>&1 || true
 
-  if [ "${LK_N1:-0}" -ge 1 ] && [ "${LK_N2:-0}" -ge 1 ] && [ "${LK_NT:-0}" = 0 ]; then
+  if [ "${LK_N2:-0}" -ge 1 ] && [ "${LK_NT:-0}" = 0 ]; then
     return 0
   fi
   LK_WHY="positive ${LK_N1:-0}/${LK_N2:-0} · no traffic ${LK_NT:-0} - "
   if [ "${LK_NT:-0}" != 0 ]; then
     LK_WHY="$LK_WHY objects were left under no traffic too (that oracle cannot tell it)"
   else
-    LK_WHY="$LK_WHY it was leaked on purpose but kmemleak did not see it in both scans"
+    LK_WHY="$LK_WHY it was leaked on purpose but kmemleak did not see it in the final scan"
   fi
   return 1
 }

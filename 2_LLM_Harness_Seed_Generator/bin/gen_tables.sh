@@ -3,7 +3,7 @@ set -euo pipefail
 S2="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$S2/.." && pwd)"
 PREP="${PREP:-$ROOT/0_Pipeline_Preparation}"
-SRC="${SRC:-${KERNEL_SRC:-$PREP/work/src/linux-7.3.1}}"
+SRC="${SRC:-${KERNEL_SRC:-$PREP/work/src/linux-7.4-rc4}}"
 XDRGEN="${XDRGEN:-$SRC/tools/net/sunrpc/xdrgen}"
 PY="${PY:-$PREP/work/venv/bin/python}"
 KX="$SRC/Documentation/sunrpc/xdr"

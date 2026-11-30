@@ -3,7 +3,7 @@ set -uo pipefail
 
 S2="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREP="$(cd "$S2/../0_Pipeline_Preparation" && pwd)"
-SRC="${KERNEL_SRC:-$PREP/work/src/linux-7.3.1}"
+SRC="${KERNEL_SRC:-$PREP/work/src/linux-7.4-rc4}"
 BASE_CFG="${BASE_CFG:-$PREP/config/gcov.config}"
 JOBS="${JOBS:-6}"
 

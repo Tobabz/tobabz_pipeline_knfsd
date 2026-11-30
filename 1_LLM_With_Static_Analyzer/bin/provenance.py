@@ -9,19 +9,25 @@ PREP = S1.parent / "0_Pipeline_Preparation"
 
 BUILDER_PARTS = (
     "bin/bundle.py",
+    "bin/priority.py",
     "bin/cfuncs.py",
     "bin/contracts.json",
+    "bin/triage_template.py",
     "bin/run_codex.sh",
     "bin/run_hunters.sh",
     "prompts/triage.md",
     "prompts/hunt.md",
     "schemas/triage.json",
     "schemas/hunt.json",
+    "schemas/meta.json",
     "agents/common.md",
     "agents/triage/AGENTS.md",
     "agents/memory/AGENTS.md",
     "agents/lifetime/AGENTS.md",
     "agents/concurrency/AGENTS.md",
+    "agents/meta/AGENTS.md",
+    "../bin/run_meta.py",
+    "changed_functions_7.4-rc4.json",
 )
 
 TOOLS_PARTS = (
@@ -29,8 +35,11 @@ TOOLS_PARTS = (
     "bin/pool.py",
     "bin/provenance.py",
     "bin/run_s1.sh",
+    "bin/run_lenses.sh",
+    "bin/check_lens_coverage.py",
     "bin/stamp_run.py",
     "bin/verify.py",
+    "../bin/template_diff.py",
 )
 
 S0_TOOLS_PARTS = (
@@ -87,6 +96,16 @@ def _abort_if_drifted(prev, p):
                 f"  If you mean to throw it away, pass PROV_ALLOW_DRIFT=1.")
 
 
+def _write_json(p, d):
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def stamp(out_dir, stage, label="experiment", **extra):
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -94,6 +113,12 @@ def stamp(out_dir, stage, label="experiment", **extra):
     d = json.loads(p.read_text()) if p.exists() else {}
     if d:
         _abort_if_drifted(d, p)
+        if (d.get("template_hash") and extra.get("template_hash")
+                and d["template_hash"] != extra["template_hash"]):
+            raise SystemExit(
+                f"the triage template changed: {d['template_hash']} -> "
+                f"{extra['template_hash']} in {p}\n"
+                "remove this stage's output or restore the round template")
     d.setdefault("created_at", datetime.datetime.now().astimezone().isoformat())
     d.update(
         {
@@ -102,11 +127,12 @@ def stamp(out_dir, stage, label="experiment", **extra):
             "builder": builder_id(),
             "tools_version": tools_version(),
             "map_version": map_version(),
+            "s1_priority_order": os.environ.get("S1_PRIORITY_ORDER", "1"),
             "updated_at": datetime.datetime.now().astimezone().isoformat(),
         }
     )
     d.update({k: v for k, v in extra.items() if v is not None})
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+    _write_json(p, d)
     return d
 
 
@@ -118,7 +144,7 @@ def retro_stamp(out_dir, stage, why, **extra):
     p = pathlib.Path(out_dir) / "run.json"
     d["builder"] = UNSTAMPED
     d["map_version"] = UNSTAMPED
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+    _write_json(p, d)
     return d
 
 

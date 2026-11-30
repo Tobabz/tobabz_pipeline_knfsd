@@ -14,29 +14,51 @@ command -v codex >/dev/null 2>&1 || {
   exit 1
 }
 
-role="${1:?role: triage|hunt|form}"; pdir="${2:?prompt dir}"; odir="${3:?out dir}"
+role="${1:?role: triage|hunt|form|meta}"; pdir="${2:?prompt dir}"; odir="${3:?out dir}"
 case "$role" in
   triage) effort=medium; agent=triage; limit="${4:-0}" ;;
   hunt)   effort=xhigh;  agent="${4:?agent: memory|lifetime|concurrency}"; limit="${5:-0}" ;;
   form)   effort=medium; agent=form;   limit="${4:-0}" ;;
   relocate) effort=xhigh; agent=relocate; limit="${4:-0}" ;;
-  *) echo "role is triage|hunt|form|relocate" >&2; exit 2 ;;
+  meta) effort=xhigh; agent=meta; limit="${4:-0}" ;;
+  *) echo "role is triage|hunt|form|relocate|meta" >&2; exit 2 ;;
 esac
 
 work="$odir/.agent-$agent"
 mkdir -p "$work" "$odir"
+atomic_write() {
+  local target="$1" tmp
+  shift
+  tmp="$(mktemp "${target}.tmp.XXXXXX")" || return 1
+  if "$@" > "$tmp"; then
+    mv -f -- "$tmp" "$target"
+  else
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
 case "$role" in
-  hunt) python3 "$S1/bin/oracle_policy.py" > "$work/.policy.md" || {
+  triage) [ -s "${S1_TEMPLATE_DIR:-}/AGENTS.md" ] || {
+          echo "the frozen triage AGENTS.md is missing (S1_TEMPLATE_DIR=${S1_TEMPLATE_DIR:-})" >&2
+          exit 1; }
+        atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
           echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
-        cat "$S1/agents/common.md" "$work/.policy.md" \
-            "$S1/agents/$agent/AGENTS.md" > "$work/AGENTS.md" ;;
-  relocate) cp "$S1/agents/relocate/AGENTS.md" "$work/AGENTS.md" ;;
-  *)    python3 "$S1/bin/oracle_policy.py" > "$work/.policy.md" || {
+        atomic_write "$work/AGENTS.md" cat "$S1_TEMPLATE_DIR/AGENTS.md" \
+            "$work/.policy.md" || exit 1 ;;
+  hunt) atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
           echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
-        cat "$S1/agents/$agent/AGENTS.md" "$work/.policy.md" > "$work/AGENTS.md" ;;
+        atomic_write "$work/AGENTS.md" cat "$S1/agents/common.md" "$work/.policy.md" \
+            "$S1/agents/$agent/AGENTS.md" || exit 1 ;;
+  relocate) atomic_write "$work/AGENTS.md" cat "$S1/agents/relocate/AGENTS.md" || exit 1 ;;
+  meta) atomic_write "$work/AGENTS.md" cat "$S1/agents/meta/AGENTS.md" || exit 1 ;;
+  *)    atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
+          echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
+        atomic_write "$work/AGENTS.md" cat "$S1/agents/$agent/AGENTS.md" \
+            "$work/.policy.md" || exit 1 ;;
 esac
 schema="$S1/schemas/$role.json"
-SRCDIR="$(cd "${KERNEL_SRC:-$S1/../0_Pipeline_Preparation/work/src/linux-7.3.1}" && pwd)"
+if [ "$role" = meta ]; then SRCDIR=""
+else SRCDIR="$(cd "${KERNEL_SRC:-$S1/../0_Pipeline_Preparation/work/src/linux-7.4-rc4}" && pwd)"; fi
 
 LABEL="$LABEL" python3 "$S1/bin/stamp_run.py" \
   --out "$odir" --stage "$role" --label "$LABEL" --in-dir "$pdir" \
@@ -48,7 +70,7 @@ TMO="${TMO:-30m}"
 fail_log="$odir/failures.jsonl"
 
 one() {
-  local p="$1" base out t rc err
+  local p="$1" base out t rc err add_dirs=()
   base="$(basename "$p" .md)"
   out="$odir/$base.json"
   [ -s "$out" ] && return 0
@@ -58,11 +80,12 @@ one() {
   fi
   for t in $(seq 1 "$TRIES"); do
     echo "$base" >> "$odir/.calls"
+    [ "$role" = meta ] || add_dirs=(--add-dir "$SRCDIR")
     timeout "$TMO" codex exec \
       -m "$MODEL" -c model_reasoning_effort="$effort" \
       ${CYBER:+--cyber-access-program "$CYBER"} \
       -s read-only --skip-git-repo-check --ephemeral \
-      -C "$work" --add-dir "$SRCDIR" \
+      -C "$work" "${add_dirs[@]}" \
       ${schema:+--output-schema "$schema"} \
       -o "$out" - < "$p" > "$odir/$base.log" 2>&1
     python3 "$ROOT_BIN/tokens.py" --ledger "${TOKENS:-$odir/tokens.jsonl}" \
@@ -108,13 +131,20 @@ one() {
 trap 'pkill -P $$ 2>/dev/null; kill -TERM -- "-$$" 2>/dev/null; exit 130' INT TERM HUP
 
 export -f one
-export odir work effort MODEL CYBER schema S1 TRIES fail_log agent SRCDIR TMO
+export odir work effort MODEL CYBER schema S1 TRIES fail_log agent SRCDIR TMO role
 export ROOT_BIN TOKENS
 
-mapfile -t prompts < <(ls "$pdir"/*.md 2>/dev/null | sort)
+if [ -n "${PROMPT_BASENAME:-}" ]; then
+  prompts=("$pdir/$PROMPT_BASENAME.md")
+  [ -f "${prompts[0]}" ] || { echo "no ranked prompt: ${prompts[0]}" >&2; exit 2; }
+else
+  mapfile -t prompts < <(ls "$pdir"/*.md 2>/dev/null | sort)
+fi
 [ "$limit" -gt 0 ] 2>/dev/null && prompts=("${prompts[@]:0:$limit}")
 echo "$role / $agent / $effort / $MODEL - ${#prompts[@]} prompts, $PAR at a time"
-if [ "${PREFLIGHT:-1}" = 1 ] && [ "${#prompts[@]}" -gt 1 ] && [ "$(find "$odir" -maxdepth 1 -name "*.json" ! -name run.json ! -name failures.jsonl 2>/dev/null | wc -l)" = 0 ]; then
+if [ "${PREFLIGHT:-1}" = 1 ] \
+    && { [ "${#prompts[@]}" -gt 1 ] || [ "${PREFLIGHT_FORCE:-0}" = 1 ]; } \
+    && [ "$(find "$odir" -maxdepth 1 -name "*.json" ! -name run.json ! -name failures.jsonl 2>/dev/null | wc -l)" = 0 ]; then
   _p1="$(basename "${prompts[0]}" .md)"
   echo "-- preflight - running one $_p1 all the way through"
   _ok=1

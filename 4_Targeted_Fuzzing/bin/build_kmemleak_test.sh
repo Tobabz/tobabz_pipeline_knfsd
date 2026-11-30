@@ -5,7 +5,7 @@ S4="$(cd "$HERE/.." && pwd)"
 ROOT="$(cd "$S4/.." && pwd)"
 PREP="${PREP:-$ROOT/0_Pipeline_Preparation}"
 MODE="${1:-kasan}"
-SRC="${KERNEL_SRC:-$PREP/work/src/linux-7.3.1}"
+SRC="${KERNEL_SRC:-$PREP/work/src/linux-7.4-rc4}"
 O="$PREP/work/build/$MODE"
 DIR="$PREP/work/kmod/$MODE"
 [ -f "$SRC/samples/kmemleak/kmemleak-test.c" ] || {

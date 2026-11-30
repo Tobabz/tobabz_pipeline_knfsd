@@ -28,7 +28,8 @@ probe - it is read through the server guest's tracefs `kprobe_events`. No new to
 leak - it reads `/sys/kernel/debug/kmemleak` (the KASAN kernel has `DEBUG_KMEMLEAK=y` and
   `AUTO_SCAN=y`, and **VERBOSE is off so it does not appear in dmesg** - measured in the .config).
   Per pair: `clear` -> the trigger -> `scan` **twice** -> look at the backtraces of the objects left.
-  It is a report **only when it appears in both scans and the stack goes through the target function**. A backtrace
+  Linux 7.4 already scans suspects twice inside each manual scan, so scan1 is a timing diagnostic and scan2 is the
+  verdict. It is a report **when it appears in scan2 and the stack goes through the target function**. A backtrace
   that was in the baseline (before the trigger) is background. The rest is only recorded.
 
 `satisfied`, `violated`, `unjudged` and the control rule are as elsewhere - it is a report only when it
@@ -554,24 +555,24 @@ def leak_judge(before, scan1, scan2, targets, scope=(), run=None):
     s2 = {o["key"]: o for o in parse_kmemleak(scan2)}
     tset, sset = set(targets or ()), set(scope or ())
     rep, kept, bg = [], [], []
-    for k, o in s1.items():
+    for k, o in {**s1, **s2}.items():
         rec = {"key": k, "size": o["size"], "frames": o["frames"][:12],
-               "in_both": k in s2, "baseline": k in b}
+               "in_both": k in s1 and k in s2, "baseline": k in b}
         hit = [f for f in o["frames"] if f in tset]
         rec["target_hit"] = hit
         rec["scope_hit"] = [f for f in o["frames"] if f in sset][:6]
         if k in b:
             rec["why"] = "this backtrace was in the baseline (before the trigger) too - it is background"
             bg.append(rec)
-        elif not rec["in_both"]:
-            rec["why"] = ("it is not in the second scan - either the reference is not dropped yet or "
-                          "it is the scan timing. It is only recorded")
+        elif k not in s2:
+            rec["why"] = ("it is not in the final scan - it was transient or the reference is not "
+                          "dropped yet. It is only recorded")
             kept.append(rec)
         elif hit:
-            rec["why"] = (f"it is in both scans and the stack goes through the target function {hit}")
+            rec["why"] = (f"it is in the final scan and the stack goes through the target function {hit}")
             rep.append(rec)
         else:
-            rec["why"] = ("it is in both scans but the stack has no target function - "
+            rec["why"] = ("it is in the final scan but the stack has no target function - "
                           "it is only recorded (a person looks at it)")
             kept.append(rec)
     verdict = "violated" if rep else ("satisfied" if not kept else "unjudged")

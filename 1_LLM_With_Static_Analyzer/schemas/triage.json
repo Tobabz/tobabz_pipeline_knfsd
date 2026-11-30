@@ -28,6 +28,7 @@
           "suspect_class",
           "anchor",
           "ranges",
+          "priority",
           "also_need",
           "confidence"
         ],
@@ -91,6 +92,20 @@
               }
             }
           },
+          "priority": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "attacker_control",
+              "evidence",
+              "impact"
+            ],
+            "properties": {
+              "attacker_control": {"$ref": "#/$defs/priorityAxis"},
+              "evidence": {"$ref": "#/$defs/priorityAxis"},
+              "impact": {"$ref": "#/$defs/priorityAxis"}
+            }
+          },
           "also_need": {
             "type": "array",
             "items": {
@@ -105,6 +120,25 @@
               "high"
             ]
           }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "priorityAxis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "reason"],
+      "properties": {
+        "score": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$"
         }
       }
     }

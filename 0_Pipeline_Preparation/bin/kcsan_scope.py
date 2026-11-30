@@ -45,7 +45,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 PREP = HERE.parent
 SRC = pathlib.Path(os.environ.get("SRC")
                    or os.environ.get("KERNEL_SRC")
-                   or PREP / "work/src/linux-7.3.1")
+                   or PREP / "work/src/linux-7.4-rc4")
 SURFACE = pathlib.Path(os.environ.get("SURFACE", PREP / "surface.jsonl"))
 
 BEGIN = "# >>> LAB-KCSAN-SCOPE (generated — do not edit by hand)"

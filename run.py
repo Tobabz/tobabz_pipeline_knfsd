@@ -22,6 +22,7 @@ RUNS = pathlib.Path(os.environ.get("RUNS_DIR") or (ROOT / "runs"))
 
 SELECT = os.environ.get("SELECT", "-")
 PAR = os.environ.get("PAR", "8")
+S1_PRIORITY_ORDER = os.environ.get("S1_PRIORITY_ORDER", "1")
 S4_LIMIT = os.environ.get("S4_LIMIT", "400")
 GRACE_WAIT = os.environ.get("GRACE_WAIT", "95")
 MAX_RETRY = os.environ.get("MAX_RETRY", "3")
@@ -29,6 +30,7 @@ MAX_RETRY = os.environ.get("MAX_RETRY", "3")
 ENV = dict(os.environ)
 ENV["PATH"] = str(pathlib.Path.home() / ".local/bin") + os.pathsep + ENV.get("PATH", "")
 ENV["PAR"] = PAR
+ENV["S1_PRIORITY_ORDER"] = S1_PRIORITY_ORDER
 ENV["LABEL"] = "production"
 
 
@@ -81,7 +83,7 @@ def resolve_round():
         (rd / sub).mkdir(parents=True, exist_ok=True)
     (rd / "round.json").write_text(json.dumps({
         "round": n, "state": "running", "started": now(),
-        "select": SELECT, "done": [],
+        "select": SELECT, "s1_priority_order": S1_PRIORITY_ORDER, "done": [],
         "_why": "with no argument it looks at the whole S0 scope each round. If state is not done, "
                 "the next run carries this round on.",
     }, ensure_ascii=False, indent=1) + "\n")
@@ -93,7 +95,72 @@ def state(rd):
     return json.loads((rd / "round.json").read_text())
 
 
+def template_manifest(rd):
+    p = pathlib.Path(rd) / "template/manifest.json"
+    return json.loads(p.read_text()) if p.is_file() else {}
+
+
+def next_template_inputs(rd):
+    number = int(state(rd)["round"])
+    if number == 1:
+        return [], None
+    prev = RUNS / f"round-{number - 1}"
+    if not (prev / "round.json").is_file():
+        raise SystemExit(f"round {number} has no previous round at {prev}")
+    result_path = prev / "meta/result.json"
+    if not result_path.is_file():
+        print(f"-- building the post-round meta template from {prev.name}")
+        rc = subprocess.run([sys.executable, ROOT / "bin/run_meta.py", prev]).returncode
+        if rc != 0:
+            raise SystemExit(f"the meta step for {prev} could not preserve a next template")
+    result = json.loads(result_path.read_text())
+    slots, focus = prev / "meta/next/slots.json", prev / "meta/next/focus.json"
+    if not slots.is_file() or not focus.is_file():
+        raise SystemExit(f"the completed meta result of {prev} has no next slots/focus")
+    print(f"-- round {number} uses {prev.name}'s meta result: "
+          f"{result.get('status')} {result.get('to_version')}")
+    return ["--slots", str(slots), "--focus", str(focus)], result
+
+
+def ensure_template(rd):
+    out = pathlib.Path(rd) / "template"
+    extra, meta_result = ([], None) if (out / "manifest.json").is_file() \
+        else next_template_inputs(rd)
+    p = subprocess.run(
+        [sys.executable, S1 / "bin/triage_template.py", "prepare", out, *extra],
+        capture_output=True, text=True,
+    )
+    if p.returncode:
+        raise SystemExit(p.stdout + p.stderr)
+    tm = template_manifest(rd)
+    if meta_result and (tm.get("template_version") != meta_result.get("to_version")
+                        or tm.get("template_hash") != meta_result.get("template_hash")):
+        number = state(rd)["round"]
+        raise SystemExit(
+            f"the next template differs from round {number - 1}'s "
+            f"checked meta result: version/hash {tm.get('template_version')} "
+            f"{tm.get('template_hash')} != {meta_result.get('to_version')} "
+            f"{meta_result.get('template_hash')}")
+    d = state(rd)
+    old = d.get("template_hash")
+    if old and old != tm.get("template_hash"):
+        raise SystemExit(
+            f"round {d['round']} is fixed to template {old}, but {out} has "
+            f"{tm.get('template_hash')}")
+    if not old:
+        d["template_version"] = tm["template_version"]
+        d["template_hash"] = tm["template_hash"]
+        if meta_result:
+            d["template_source_round"] = d["round"] - 1
+            d["meta_status"] = meta_result.get("status")
+        (pathlib.Path(rd) / "round.json").write_text(
+            json.dumps(d, ensure_ascii=False, indent=1) + "\n")
+    ENV["S1_TEMPLATE_DIR"] = str(out)
+    return tm
+
+
 FREEZE_SKIP = ("closed.json",)
+FREEZE_SKIP_PREFIX = ("meta/",)
 FREEZE_LOGS = (".log", ".txt")
 
 
@@ -103,7 +170,7 @@ def _freeze_manifest(rd):
         if not f.is_file():
             continue
         rel = str(f.relative_to(rd))
-        if rel in FREEZE_SKIP:
+        if rel in FREEZE_SKIP or rel.startswith(FREEZE_SKIP_PREFIX):
             continue
         h = hashlib.sha256()
         with open(f, "rb") as fh:
@@ -115,6 +182,7 @@ def _freeze_manifest(rd):
 
 def freeze(rd):
     man = _freeze_manifest(rd)
+    tm = template_manifest(rd)
     g = hashlib.sha256()
     for k in sorted(man):
         g.update(k.encode())
@@ -125,6 +193,8 @@ def freeze(rd):
         "closed_at": now(),
         "files": len(man),
         "digest": "sha256:" + g.hexdigest()[:16],
+        "template_version": tm.get("template_version"),
+        "template_hash": tm.get("template_hash"),
         "manifest": man,
     }, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
     print(f"-- closed round {state(rd)['round']} - {len(man)} files, "
@@ -136,8 +206,11 @@ def closed_drift(rd):
     p = rd / "closed.json"
     if not p.is_file():
         return None
-    old = json.loads(p.read_text())["manifest"]
+    closed = json.loads(p.read_text())
+    old = closed["manifest"]
     cur = _freeze_manifest(rd)
+    old_template = closed.get("template_hash")
+    new_template = template_manifest(rd).get("template_hash")
     def _log(k):
         return k.endswith(FREEZE_LOGS)
 
@@ -150,7 +223,10 @@ def closed_drift(rd):
         "changed": [k for k in changed if not _log(k)],
         "log_added": [k for k in added if _log(k)],
         "log_changed": [k for k in changed if _log(k)],
-        "closed_at": json.loads(p.read_text())["closed_at"],
+        "template_hash_changed": bool(old_template and old_template != new_template),
+        "template_hash_then": old_template,
+        "template_hash_now": new_template,
+        "closed_at": closed["closed_at"],
     }
 
 
@@ -209,6 +285,10 @@ def run_s1(rd):
     rc, _ = sh(rd, ["bash", S1 / "bin/run_s1.sh", out, SELECT, "production"])
     if rc != 0:
         log(rd, "S1 did not get to the end - running it again carries it on")
+        return False
+    rc, _ = sh(rd, [sys.executable, ROOT / "bin/template_diff.py", rd])
+    if rc != 0:
+        log(rd, "the triage template application check failed - S1 is not marked done")
         return False
     src = out / "pool/unverifiable.jsonl"
     if src.is_file():
@@ -2218,23 +2298,29 @@ def main():
         return 2
     s0_ready()
     rd = resolve_round()
+    tm = ensure_template(rd)
     try:
         os.environ.setdefault("CID_PREFIX", f"r{state(rd)['round']}-")
     except Exception:
         pass
-    log(rd, f"=== round {state(rd)['round']} ===")
+    log(rd, f"=== round {state(rd)['round']} · triage template "
+            f"{tm['template_version']} {tm['template_hash']} ===")
     steps = [("s1", run_s1), ("s2", run_s2), ("s3", run_s3), ("s4", run_s4),
              ("diag", run_diag),
              ("rederive", run_rederive)]
     _dr = closed_drift(rd)
     if _dr is not None:
-        _nd = len(_dr["added"]) + len(_dr["removed"]) + len(_dr["changed"])
+        _nd = (len(_dr["added"]) + len(_dr["removed"]) + len(_dr["changed"])
+               + int(_dr["template_hash_changed"]))
         print(f"!! round {state(rd)['round']} was closed at {_dr['closed_at']} "
               f"(output changes {_nd})")
         if _nd:
             for _k in ("changed", "added", "removed"):
                 if _dr[_k]:
                     print(f"   {_k}: {len(_dr[_k])} for example: {_dr[_k][:3]}")
+            if _dr["template_hash_changed"]:
+                print(f"   template: {_dr['template_hash_then']} -> "
+                      f"{_dr['template_hash_now']}")
             print("   the output of a closed round changed - RESULT would mix two different "
                   "points in time")
         print("   to run a new round, the next number has to appear in runs/. "
@@ -2264,7 +2350,8 @@ def check_rounds():
         if dr is None:
             print(f"  {rd.name}: it is not closed")
             continue
-        nd = len(dr["added"]) + len(dr["removed"]) + len(dr["changed"])
+        nd = (len(dr["added"]) + len(dr["removed"]) + len(dr["changed"])
+              + int(dr["template_hash_changed"]))
         nl = len(dr["log_added"]) + len(dr["log_changed"])
         if nd == 0:
             print(f"  {rd.name}: closed {dr['closed_at']} - the output is unchanged"
@@ -2276,6 +2363,9 @@ def check_rounds():
         for k in ("changed", "added", "removed"):
             if dr[k]:
                 print(f"    {k} {len(dr[k])}: {dr[k][:5]}")
+        if dr["template_hash_changed"]:
+            print(f"    template: {dr['template_hash_then']} -> "
+                  f"{dr['template_hash_now']}")
     return rc
 
 

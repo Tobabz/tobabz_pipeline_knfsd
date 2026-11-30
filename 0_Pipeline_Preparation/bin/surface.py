@@ -306,7 +306,7 @@ pg_in = collections.Counter(c for _, c, _ in pg_sites)
 
 entry_fn = collections.defaultdict(list)
 for r in entry:
-    if r.get("supported") is not False:
+    if r.get("supported") is not False and r.get("verified") is not False:
         entry_fn[r["fn"]].append(r)
 STAGE_ORDER = ["P1", "P2", "P3", "P4", "P5", "P6", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
 STAGE_RANK = {s: i for i, s in enumerate(STAGE_ORDER)}
@@ -317,6 +317,8 @@ def _norm(st):
 
 stages_of = collections.defaultdict(set)
 for r in pipe:
+    if r.get("verified") is False:
+        continue
     st = _norm(r["stage"])
     if st in STAGE_RANK:
         stages_of[r["fn"]].add(st)
@@ -336,7 +338,7 @@ OP_Q3 = {
     "OP_LOOKUP", "OP_LOOKUPP", "OP_SECINFO", "OP_SECINFO_NO_NAME",
 }
 for r in entry:
-    if r.get("supported") is False:
+    if r.get("supported") is False or r.get("verified") is False:
         continue
     role = r.get("role")
     if role == "op_func":
@@ -379,6 +381,8 @@ def stage_for(fn, path_id, file=""):
     return None, [], None, None, None, None
 bykind = collections.defaultdict(set)
 for r in bound:
+    if r.get("verified") is False:
+        continue
     bykind[r["kind"]].add(r["fn"])
 
 off_fns = set()
@@ -721,11 +725,11 @@ for lbl in PRE + POST:
             missing[(fn, src)] += 1
             if fn in in_reach:
                 _by_name_only += 1
-notbuilt = sorted({r["fn"] for r in entry if r.get("supported") is not False}
+notbuilt = sorted({r["fn"] for r in entry if r.get("supported") is not False and r.get("verified") is not False}
                   - in_reach - {f for f, _s in missing})
 with open(OUT, "a") as fh:
     for fn in notbuilt:
-        src = [r for r in entry if r["fn"] == fn][0]
+        src = [r for r in entry if r["fn"] == fn and r.get("verified") is not False][0]
         fh.write(json.dumps({
             "fn": fn, "file": src["file"], "line": [src["line"], src["line"]],
             "gate": None, "gate_src": "not-built",

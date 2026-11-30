@@ -1,0 +1,3318 @@
+{
+ "_why": "Exact S0 function text changed from Linux 7.3.1 to 7.4-rc4, or the function is new to the S0 map. Both sides use their surface.jsonl function ranges.",
+ "old_map": "6289323:0_Pipeline_Preparation/surface.jsonl",
+ "old_source": "0_Pipeline_Preparation/work/compare/linux-7.3.1",
+ "new_source": "0_Pipeline_Preparation/work/src/linux-7.4-rc4",
+ "functions": [
+  {
+   "file": "fs/lockd/svclock.c",
+   "fn": "nlmsvc_retry_blocked",
+   "change": "changed",
+   "old_line": [
+    1011,
+    1042
+   ],
+   "new_line": [
+    1014,
+    1069
+   ],
+   "old_sha256": "sha256:2914bc851862a316b0ba5d06f00da60f1fe76f77505c003104dc96e2ce39c398",
+   "new_sha256": "sha256:7a9da06a28d4779120e0569630b8695ccdd640275beefe17e72d63875fdfbd74",
+   "line": [
+    1014,
+    1069
+   ]
+  },
+  {
+   "file": "fs/lockd/svclock.c",
+   "fn": "nlmsvc_traverse_blocks",
+   "change": "changed",
+   "old_line": [
+    286,
+    311
+   ],
+   "new_line": [
+    286,
+    314
+   ],
+   "old_sha256": "sha256:bd3b64481e2bf1ea1bdae7b93f0810ad45f57af0853370d7c70610e5b82ddfb9",
+   "new_sha256": "sha256:b0a1c0adb5f8665a9a262c124295df0ae4b4a4cb554b2d160613b38c84c90661",
+   "line": [
+    286,
+    314
+   ]
+  },
+  {
+   "file": "fs/nfsd/blocklayoutxdr.c",
+   "fn": "nfsd4_decode_deviceid4",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    18,
+    26
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a9ef004ea59d8db5481477bc561dabf68a7ca310758a6a21310d9b2fa76d2934",
+   "line": [
+    18,
+    26
+   ]
+  },
+  {
+   "file": "fs/nfsd/export.c",
+   "fn": "check_nfsd_access",
+   "change": "changed",
+   "old_line": [
+    1899,
+    1908
+   ],
+   "new_line": [
+    1900,
+    1908
+   ],
+   "old_sha256": "sha256:beee9ec863426b5ca5738fecb7a78a2cf63cee167588d0fc851eac9459c7228f",
+   "new_sha256": "sha256:f961cc7808b5acf7e96034de59ca044bd51b377aafd56231e16861752fbb0bae",
+   "line": [
+    1900,
+    1908
+   ]
+  },
+  {
+   "file": "fs/nfsd/filecache.c",
+   "fn": "nfsd_file_do_acquire",
+   "change": "changed",
+   "old_line": [
+    1170,
+    1311
+   ],
+   "new_line": [
+    1171,
+    1312
+   ],
+   "old_sha256": "sha256:54585ce11cd439197dd66ffbeaac35abb2c8c2a32a4f0f7a8b878e100b40de89",
+   "new_sha256": "sha256:ae9f2346243b459201b2f3a04d467a5a5a4b1f808015ab90b30a6c81796cc1ba",
+   "line": [
+    1171,
+    1312
+   ]
+  },
+  {
+   "file": "fs/nfsd/flexfilelayout.c",
+   "fn": "nfsd4_ff_proc_layoutget",
+   "change": "changed",
+   "old_line": [
+    23,
+    78
+   ],
+   "new_line": [
+    25,
+    82
+   ],
+   "old_sha256": "sha256:89c90a59d6e2dc1198311629ca1f3824e0f85337c7f102af435d169ceac525a4",
+   "new_sha256": "sha256:430b41825d07f5aeb057e793ddb2cde4e4dd7a893832a7c5187311baeca5a13b",
+   "line": [
+    25,
+    82
+   ]
+  },
+  {
+   "file": "fs/nfsd/flexfilelayoutxdr.c",
+   "fn": "nfsd4_ff_encode_layoutget",
+   "change": "changed",
+   "old_line": [
+    19,
+    80
+   ],
+   "new_line": [
+    20,
+    81
+   ],
+   "old_sha256": "sha256:147dd2ff5868b5d8515b602823e8c9d50a0c329899199aaa97cd90ec1a8e74ce",
+   "new_sha256": "sha256:431ed62ec78e3db49ae4db55a7ceb587d24a8589ebc976046998ce17167e3081",
+   "line": [
+    20,
+    81
+   ]
+  },
+  {
+   "file": "fs/nfsd/lockd.c",
+   "fn": "nlm_fopen",
+   "change": "changed",
+   "old_line": [
+    29,
+    82
+   ],
+   "new_line": [
+    31,
+    83
+   ],
+   "old_sha256": "sha256:4ac52fc88d59b2998173021d6ac26c833dfbe3b3cd17f2a8d3da3356b235c69f",
+   "new_sha256": "sha256:74ba83c8df4734b2f96f0379e7c560b37a3b121269220b9aba930c29eaccfc53",
+   "line": [
+    31,
+    83
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs2acl.c",
+   "fn": "nfssvc_decode_fhandleargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    431,
+    431
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a56f1ede6e4aba452a4c935b0821d27514361b8ed76993d6b74698d3b4320d0f",
+   "line": [
+    431,
+    431
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs2acl.c",
+   "fn": "nfssvc_encode_attrstatres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    420,
+    420
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a1b72c365c9f9d11b4a131d02d50c74bdc533531ef7f0be8909a736df42258a3",
+   "line": [
+    420,
+    420
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs2acl.c",
+   "fn": "nfssvc_release_attrstat",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    433,
+    433
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:aecdd4a6502e83e3b962eb159c670c5a8f9c9b8614356e251fce0e8cd1f1aa02",
+   "line": [
+    433,
+    433
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3acl.c",
+   "fn": "nfsd3_map_status",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    17,
+    28
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:45e933d1341e03065c7aab644dab28dd5fbf28879fdea354ae7a901a1a7c979e",
+   "line": [
+    17,
+    28
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3acl.c",
+   "fn": "nfsd3_proc_getacl",
+   "change": "changed",
+   "old_line": [
+    28,
+    82
+   ],
+   "new_line": [
+    42,
+    97
+   ],
+   "old_sha256": "sha256:0fe0b19a14afe0169a654c1aa60b039c98f122f5fdcbf09ed2ef8503efa53511",
+   "new_sha256": "sha256:2c34e8d9a3940430c4d2512abdc8b844a314fb2b5581fd395c8d2b0ab4fb34d8",
+   "line": [
+    42,
+    97
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3acl.c",
+   "fn": "nfsd3_proc_setacl",
+   "change": "changed",
+   "old_line": [
+    87,
+    128
+   ],
+   "new_line": [
+    102,
+    144
+   ],
+   "old_sha256": "sha256:164e98f35fdda579d70211888cda4eecaafadc06245060260ff051f376389d4d",
+   "new_sha256": "sha256:018fb45000a48974107f3b01199e0353366668368a0a46d6baa6f2807e329c19",
+   "line": [
+    102,
+    144
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3proc.c",
+   "fn": "nfsd3_create_file",
+   "change": "changed",
+   "old_line": [
+    277,
+    397
+   ],
+   "new_line": [
+    333,
+    478
+   ],
+   "old_sha256": "sha256:f3d6dd6f283e08bb694d97aca6521bf3bb2bbe460aae9f394137088865b3f43a",
+   "new_sha256": "sha256:6ea2264bcc0c7a19e93dbb877cc61a0e143c6a836c4642da9e5b9dcf7193cddd",
+   "line": [
+    333,
+    478
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3proc.c",
+   "fn": "nfsd3_iocb_flags",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    91,
+    103
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:18bf313eda193bb7010165d0fb47218aa2f0c57805208b0f8ea3ea2e3d58ca05",
+   "line": [
+    91,
+    103
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3proc.c",
+   "fn": "nfsd3_proc_access",
+   "change": "changed",
+   "old_line": [
+    163,
+    177
+   ],
+   "new_line": [
+    217,
+    232
+   ],
+   "old_sha256": "sha256:30befbd82f81f94c2f3f67db930a45b59c6404ccac90d5ff79e8a65d29fddbf4",
+   "new_sha256": "sha256:90978e37a71209a043c6571d993b36eae1152cba8b62edbaf22539f93c154f1a",
+   "line": [
+    217,
+    232
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3proc.c",
+   "fn": "nfsd3_proc_write",
+   "change": "changed",
+   "old_line": [
+    242,
+    267
+   ],
+   "new_line": [
+    297,
+    323
+   ],
+   "old_sha256": "sha256:04a8ebe77595a60a8301f2abd258a5eab4c347c74200b74ced57bf5c089bb263",
+   "new_sha256": "sha256:7809ce4c69699a9c3cd1ed5e916acd26d57a0d07a09b1e968c255d39f8fbc574",
+   "line": [
+    297,
+    323
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs3xdr.c",
+   "fn": "nfs3svc_decode_writeargs",
+   "change": "changed",
+   "old_line": [
+    546,
+    573
+   ],
+   "new_line": [
+    550,
+    579
+   ],
+   "old_sha256": "sha256:0e8f96a21d51373e2934784c01d267b194afc36544e4a0cc23cfbf10787b669d",
+   "new_sha256": "sha256:00fe0da1b43e1d5196886f84fd4b17ec14983652618c647e4f70250556130170",
+   "line": [
+    550,
+    579
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4callback.c",
+   "fn": "nfsd41_cb_destroy_referring_call_list",
+   "change": "changed",
+   "old_line": [
+    1539,
+    1559
+   ],
+   "new_line": [
+    1542,
+    1563
+   ],
+   "old_sha256": "sha256:2db23a3c991c3b2ca065839b4530d11451a9a409d5ab24be5ccd54233b0f5454",
+   "new_sha256": "sha256:b326548829b9d8023b8f788437c51a3017beb0abfa6af28d1974b58b74577314",
+   "line": [
+    1542,
+    1563
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4callback.c",
+   "fn": "nfsd41_cb_referring_call",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1476,
+    1529
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:074affaa5d15c9a9536398e861ebbd37362d25ca1a90309613736f7882b2320a",
+   "line": [
+    1476,
+    1529
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "do_lookup_open",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    253,
+    297
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:2764b016df89c9cc891f6ebd80aa09dbb59906c8e135da4799cd450753b4ab93",
+   "line": [
+    253,
+    297
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "do_open_lookup",
+   "change": "changed",
+   "old_line": [
+    456,
+    520
+   ],
+   "new_line": [
+    548,
+    619
+   ],
+   "old_sha256": "sha256:8606502270b8e1c0078855b353ce5495dc5cdbdb217ba148ce5a61428e71d55a",
+   "new_sha256": "sha256:899f89c052699c8ce65c28dd3d10a2a33bfd934ac829378ca91e271ed2f8df1e",
+   "line": [
+    548,
+    619
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_access",
+   "change": "changed",
+   "old_line": [
+    785,
+    802
+   ],
+   "new_line": [
+    877,
+    895
+   ],
+   "old_sha256": "sha256:5c9d36728bf6853c786b406c497977834a47a1cbf40de5795318482c342ae62c",
+   "new_sha256": "sha256:4147548658ce7aa8b2d06728c44601ec95bc9127132853862981ddb1dbfaf6e7",
+   "line": [
+    877,
+    895
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_clone",
+   "change": "changed",
+   "old_line": [
+    1429,
+    1452
+   ],
+   "new_line": [
+    1515,
+    1559
+   ],
+   "old_sha256": "sha256:db80276aa273072fc29e4a72a20867cd0313eca1e5cee725a062cc0a4222dcdf",
+   "new_sha256": "sha256:02fcf84d6a6a1b72bb2cffcaae65e5e9a9ac526ee1a37cf082373d55f73dd417",
+   "line": [
+    1515,
+    1559
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_create",
+   "change": "changed",
+   "old_line": [
+    825,
+    949
+   ],
+   "new_line": [
+    918,
+    1039
+   ],
+   "old_sha256": "sha256:9c86d50de7588583795010062d47133c9e02b85afed5a13a126eaed1ec451572",
+   "new_sha256": "sha256:6599744b15cdc4f7029562a9c4b4721a4a935a98956fea38cde883685dc48376",
+   "line": [
+    918,
+    1039
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_create_file",
+   "change": "changed",
+   "old_line": [
+    249,
+    421
+   ],
+   "new_line": [
+    307,
+    513
+   ],
+   "old_sha256": "sha256:9a3eeef2df4801c555c9a62df71c21fb987c469a9cb5c924328eb30cabf0c4a3",
+   "new_sha256": "sha256:5dfd2141cc3cd6fc11445cbab1c163b96d8522bd3ac72f193a056896d358a4be",
+   "line": [
+    307,
+    513
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_init_copy_res",
+   "change": "changed",
+   "old_line": [
+    1973,
+    1979
+   ],
+   "new_line": [
+    2067,
+    2073
+   ],
+   "old_sha256": "sha256:702d6065fa0cb9de159b245f7ecb7f2ac941e3aac270be182db3478d9b8271a2",
+   "new_sha256": "sha256:deea7c0ed2f4fc9f3ee65f01c47a359b1658a7765bba92362d025d0a79a05530",
+   "line": [
+    2067,
+    2073
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_iocb_flags",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    112,
+    124
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:6e7de97b1852e00771960b79362179117c0dd808ab58b4a3f88170d4a1b7bdd6",
+   "line": [
+    112,
+    124
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_proc_compound",
+   "change": "changed",
+   "old_line": [
+    3190,
+    3359
+   ],
+   "new_line": [
+    3284,
+    3453
+   ],
+   "old_sha256": "sha256:55aa73fb93ae9fd575a6a81198c5abebf033ae8e41dc7283fb20ff95bf53fca0",
+   "new_sha256": "sha256:dbec096eb9b42895924fb56b1f8d65a279f599e3a5e6b1e816cd82595f408375",
+   "line": [
+    3284,
+    3453
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_setattr",
+   "change": "changed",
+   "old_line": [
+    1244,
+    1334
+   ],
+   "new_line": [
+    1334,
+    1420
+   ],
+   "old_sha256": "sha256:1ca59eaddb38d589527dd97091245bfb7dd6c1e4d16ada725bcd744ec24a518d",
+   "new_sha256": "sha256:5736991d3eee796474314f396d94f8570565e06b43190581ddf03a35fd72cd58",
+   "line": [
+    1334,
+    1420
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd4_write",
+   "change": "changed",
+   "old_line": [
+    1350,
+    1388
+   ],
+   "new_line": [
+    1436,
+    1474
+   ],
+   "old_sha256": "sha256:22411d040caa9ebde89ea16cfc4424dbe0dbffc34ef1fb0328bc91fe57d32373",
+   "new_sha256": "sha256:fcb33e0a71729c914dd9ff25a7fb88585f4ea51df8c337cc5e0d8725923c5460",
+   "line": [
+    1436,
+    1474
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4proc.c",
+   "fn": "nfsd_check_obj_isreg",
+   "change": "changed",
+   "old_line": [
+    172,
+    189
+   ],
+   "new_line": [
+    226,
+    237
+   ],
+   "old_sha256": "sha256:5f3d8b91591911b965deccb2ef6f6b007502d85931b826ed2fbcb9c48060b47a",
+   "new_sha256": "sha256:8b532d4247ccaa4ca8a41f4206fa99ea923088e306b574bd0538196d17019e2f",
+   "line": [
+    226,
+    237
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4recover.c",
+   "fn": "__cld_pipe_upcall",
+   "change": "changed",
+   "old_line": [
+    658,
+    679
+   ],
+   "new_line": [
+    663,
+    684
+   ],
+   "old_sha256": "sha256:d252347dd850289aaaac0a099f5317967f4320655f6124917838f79ae293bd99",
+   "new_sha256": "sha256:8d43e01421a5c74aea9d2bcfcc65efad0303d4d9a3e902ca778a3308b3e428b4",
+   "line": [
+    663,
+    684
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4recover.c",
+   "fn": "cld_pipe_destroy_msg",
+   "change": "changed",
+   "old_line": [
+    835,
+    846
+   ],
+   "new_line": [
+    855,
+    873
+   ],
+   "old_sha256": "sha256:25ef783b12b2361efd7e64feb09f83c8f5f51d58bc1ef9eca9c794131c1f941a",
+   "new_sha256": "sha256:0c7fb8abaddf34844619ba0e147b11a2689a7ea2f31163bd4be31567a00952e5",
+   "line": [
+    855,
+    873
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4recover.c",
+   "fn": "cld_pipe_downcall",
+   "change": "changed",
+   "old_line": [
+    772,
+    832
+   ],
+   "new_line": [
+    782,
+    852
+   ],
+   "old_sha256": "sha256:fbdf4d6fcf6fa64d99855f396a8eb147f8f80c1ddd0ffe5f66239c6a069a3ed2",
+   "new_sha256": "sha256:07e06ff15551e931b775d2b8517b0b2c1aff4b084d251babd9f5e8c79291b162",
+   "line": [
+    782,
+    852
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "__alloc_init_deleg",
+   "change": "changed",
+   "old_line": [
+    1248,
+    1290
+   ],
+   "new_line": [
+    1256,
+    1304
+   ],
+   "old_sha256": "sha256:26525b89fe0583f716d8286b9364f3b2d5e1f09f729145c1546242ce5e0eba65",
+   "new_sha256": "sha256:f4eb380e47e9258fe73193cc18e6cb8df61701ea8c0d8853acf980f557fa07d2",
+   "line": [
+    1256,
+    1304
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "__destroy_client",
+   "change": "changed",
+   "old_line": [
+    2872,
+    2934
+   ],
+   "new_line": [
+    2908,
+    2977
+   ],
+   "old_sha256": "sha256:201b0f7a8340d1ede682eb2278712ececbc82e3b9e7560cf1dfc2fbd3d78b6e7",
+   "new_sha256": "sha256:fd06295e75b2e667c5d2091b2054257ae9b4a7c7e6864d778b2bbc9ac36c12a6",
+   "line": [
+    2908,
+    2977
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "alloc_init_dir_deleg",
+   "change": "changed",
+   "old_line": [
+    1326,
+    1353
+   ],
+   "new_line": [
+    1341,
+    1373
+   ],
+   "old_sha256": "sha256:5e226d422d14efc76570c7a82520a6a2b0c8712ed6f6c4e120d4f71f46efc30f",
+   "new_sha256": "sha256:242a57ad7227432d2cfc50e9596053b3e8e99510c1fb0613052de75482094c5d",
+   "line": [
+    1341,
+    1373
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "client_has_openowners",
+   "change": "changed",
+   "old_line": [
+    4216,
+    4225
+   ],
+   "new_line": [
+    4251,
+    4266
+   ],
+   "old_sha256": "sha256:de5dce0e7d75bf2a020aaac842ac8a7417cb7bfef1d8c98e9a8a8d184b6dce6e",
+   "new_sha256": "sha256:0ae4a59c46b1007f9bdaadc52ddc96a73228e2bdd4dae7de03c44df7934bba62",
+   "line": [
+    4251,
+    4266
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "free_client",
+   "change": "changed",
+   "old_line": [
+    2790,
+    2807
+   ],
+   "new_line": [
+    2820,
+    2843
+   ],
+   "old_sha256": "sha256:4ab227a0332a1881b4a51d1e3b552d067428bde601119415eab25b23718b86c8",
+   "new_sha256": "sha256:525f3a8b4bae8191aebcf7610c571c83ed83ab32e43b48f3fdc1f039d2a28c48",
+   "line": [
+    2820,
+    2843
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "hash_delegation_locked",
+   "change": "changed",
+   "old_line": [
+    1500,
+    1516
+   ],
+   "new_line": [
+    1520,
+    1537
+   ],
+   "old_sha256": "sha256:c4b9fc08c4d7328ab79cce3872a78edc8a1811137eb76805a6069031e65fbf0e",
+   "new_sha256": "sha256:2d08b1f2b4b6e534d80da5668203235c2db1ec06ea9e6cae6420ad76dcb69a1c",
+   "line": [
+    1520,
+    1537
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfs4_delegation_record_grant_slot",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    6975,
+    6987
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:dc8d267fba0a26545f212c4a3fed25d8de2f466f58994cdd5ceacd552cc45f90",
+   "line": [
+    6975,
+    6987
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfs4_free_deleg",
+   "change": "changed",
+   "old_line": [
+    1158,
+    1168
+   ],
+   "new_line": [
+    1162,
+    1176
+   ],
+   "old_sha256": "sha256:202e94b8035405874444914df0bbdb9b54e160e0ca34f5dd49c76458e1542d7a",
+   "new_sha256": "sha256:61d6e54b2ccff0457e3629820b05f3a26867ced387da8f047cfc59c839d9ac84",
+   "line": [
+    1162,
+    1176
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfs4_free_dir_deleg",
+   "change": "changed",
+   "old_line": [
+    1308,
+    1323
+   ],
+   "new_line": [
+    1322,
+    1338
+   ],
+   "old_sha256": "sha256:60f792b47cf577ca28bde5aa50174c5e433d8af09c4c8b49372e6fc4b9fc420e",
+   "new_sha256": "sha256:8bdf6b7ab2591923a48d8884b607e70445b58d399119694f9741bda2633c8d51",
+   "line": [
+    1322,
+    1338
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfs4_open_delegation",
+   "change": "changed",
+   "old_line": [
+    6963,
+    7045
+   ],
+   "new_line": [
+    7250,
+    7333
+   ],
+   "old_sha256": "sha256:83795e62d967bc6c6e15012b383a8c741c2f3de95d20741cc849e79cbb509b87",
+   "new_sha256": "sha256:091eaa4f9020dcd3e26bf790687127163730cfa0b6610f2bea3e37768c4c321b",
+   "line": [
+    7250,
+    7333
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfs4_set_delegation",
+   "change": "changed",
+   "old_line": [
+    6712,
+    6860
+   ],
+   "new_line": [
+    6990,
+    7147
+   ],
+   "old_sha256": "sha256:f337b2e510c37fd4c82a00e6a9be8852ff117617e20e5342f3464fda3baf2dc5",
+   "new_sha256": "sha256:dec55861b9e1a50b105f48c434251c3cac0eb9d13c66bdc0349da5cbe6e0e647",
+   "line": [
+    6990,
+    7147
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_cb_recall_done",
+   "change": "changed",
+   "old_line": [
+    6090,
+    6121
+   ],
+   "new_line": [
+    6348,
+    6384
+   ],
+   "old_sha256": "sha256:a83c6ee357f5dddb6775cba0f877458d8ad15526e637776210f1656a6c5c5406",
+   "new_sha256": "sha256:70c50b38926b64ef9c3ba778790f1e09309e0f21224f67de4ac1876a8b729d2b",
+   "line": [
+    6348,
+    6384
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_cb_recall_prepare",
+   "change": "changed",
+   "old_line": [
+    6066,
+    6088
+   ],
+   "new_line": [
+    6287,
+    6321
+   ],
+   "old_sha256": "sha256:7ba41808c42e5e9396f8aac0eacdce840f16da3cb54641f9394ecd3809b25e35",
+   "new_sha256": "sha256:86add8c644086b60993b35a60b0486dbe634ce28dc1ef2e9ae0b2b97ce6fa7dd",
+   "line": [
+    6287,
+    6321
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_deleg_recall_rejected",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    6328,
+    6346
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:17f333b70ed5eb5bbab5b2e6804a2fdc529254dc2ac3858949ac07252cbb4b66",
+   "line": [
+    6328,
+    6346
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_recall_grant_sessionid",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    6217,
+    6223
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:40a289878cfe5f18882af73f6ff6eb486d500ce3c336acf31add0ddf993b9b8e",
+   "line": [
+    6217,
+    6223
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_recall_grant_slot_retired",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    6225,
+    6270
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:494df91f186c66e67711b466d0989fdbdc57cf05ea34bf1fcf754d7254eb907b",
+   "line": [
+    6225,
+    6270
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_refresh_recall_grant",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    6279,
+    6285
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:e797a17382d3413e8dfa1219570761f7d5235b2aa2b2377c3362445247fa0a82",
+   "line": [
+    6279,
+    6285
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_sequence",
+   "change": "changed",
+   "old_line": [
+    5016,
+    5187
+   ],
+   "new_line": [
+    5057,
+    5246
+   ],
+   "old_sha256": "sha256:d778c1b47677b262586a4d1937333b8f305f35b1308edf394b5c7ed0a9a65430",
+   "new_sha256": "sha256:fa6df8a3b7941330899dfb353140b2c8e8a659eeaac1fe0de41e61f35301a740",
+   "line": [
+    5057,
+    5246
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd4_sequence_done",
+   "change": "changed",
+   "old_line": [
+    5190,
+    5203
+   ],
+   "new_line": [
+    5249,
+    5266
+   ],
+   "old_sha256": "sha256:e9cb4cedc785e850f51a6539ee99763b567840808c0afb3da8cce746ddb497aa",
+   "new_sha256": "sha256:f271a461661d9d16fa6a2013ee97c302926820beccfb5941c9dc132ba665568d",
+   "line": [
+    5249,
+    5266
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "nfsd_get_dir_deleg",
+   "change": "changed",
+   "old_line": [
+    10243,
+    10359
+   ],
+   "new_line": [
+    10655,
+    10772
+   ],
+   "old_sha256": "sha256:046da4de503d8cc0f41010a2fe58b583fd3df5163a550605050bc5b4bcc254ba",
+   "new_sha256": "sha256:85306d436197a2ab4aed1b8db5061a115f4cbaa6a222655583cd5424c269aebe",
+   "line": [
+    10655,
+    10772
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "revoke_delegation",
+   "change": "changed",
+   "old_line": [
+    1588,
+    1609
+   ],
+   "new_line": [
+    1605,
+    1639
+   ],
+   "old_sha256": "sha256:353e3b5c93ca6faf4587c71016942587e8a409716e63f77013a839f011e9bc0b",
+   "new_sha256": "sha256:7c0936294a7a7cde031ebca47eadf440808d66b02b25260a806c4c9f9fe1c9f8",
+   "line": [
+    1605,
+    1639
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4state.c",
+   "fn": "unhash_delegation_locked",
+   "change": "changed",
+   "old_line": [
+    1524,
+    1550
+   ],
+   "new_line": [
+    1545,
+    1572
+   ],
+   "old_sha256": "sha256:507284e5ac62e63ab2e7aba7141bca3ebc583130db247222e6488ed48dbcb9dd",
+   "new_sha256": "sha256:88099f34e621667f486b8a1a8cc22844036867f840ecceb0a08f091a6e7e18cf",
+   "line": [
+    1545,
+    1572
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "fattr_handle_absent_fs",
+   "change": "changed",
+   "old_line": [
+    3106,
+    3121
+   ],
+   "new_line": [
+    3196,
+    3211
+   ],
+   "old_sha256": "sha256:f7b4552410973d5ee15affadd34cd191d2246d7efcb12c011a7893ddad41a873",
+   "new_sha256": "sha256:c0778644fddecd03330fada851ec9695c1f74a85be45be331b8e9d96c8ea2b2b",
+   "line": [
+    3196,
+    3211
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfs4svc_encode_compoundres",
+   "change": "changed",
+   "old_line": [
+    6791,
+    6810
+   ],
+   "new_line": [
+    6879,
+    6897
+   ],
+   "old_sha256": "sha256:0f410978ad1cc1f2c8d32b4f3ade28435c5588d245af3d6a7ced0a147d1edf7c",
+   "new_sha256": "sha256:ac4ec2ece4959f67578227b2bdf0cc6b72643b502cf6737d71a4cab941d67c1e",
+   "line": [
+    6879,
+    6897
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_decode_deviceid4",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1934,
+    1942
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a9ef004ea59d8db5481477bc561dabf68a7ca310758a6a21310d9b2fa76d2934",
+   "line": [
+    1934,
+    1942
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_decode_fattr4",
+   "change": "changed",
+   "old_line": [
+    493,
+    699
+   ],
+   "new_line": [
+    509,
+    710
+   ],
+   "old_sha256": "sha256:281daad4c18d0ce672c44068a6dec056018bec06ccc464cbbffb6306c15b5840",
+   "new_sha256": "sha256:9f97bb38e3d6c0188f077c1976af8212f852de4b3b511e686fa197f52c09686c",
+   "line": [
+    509,
+    710
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_decode_setxattr",
+   "change": "changed",
+   "old_line": [
+    2432,
+    2471
+   ],
+   "new_line": [
+    2441,
+    2480
+   ],
+   "old_sha256": "sha256:0e305f524f3df7ab97635ab3a28432e5526054f124a87ce31ab3e6e518e82b21",
+   "new_sha256": "sha256:07c342b9750126e278733006d03b4307a60dd69581c5eb6c95423d471e80024b",
+   "line": [
+    2441,
+    2480
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_decode_write",
+   "change": "changed",
+   "old_line": [
+    1597,
+    1620
+   ],
+   "new_line": [
+    1608,
+    1631
+   ],
+   "old_sha256": "sha256:5e1bb91200efd2745225622d87749ee5459574d55e55a725a70a21c7994628e4",
+   "new_sha256": "sha256:847c8ab88f4d1bfdfb7b6861ccb85de59907a8e290b0a66d3a51cfcfc1cd259b",
+   "line": [
+    1608,
+    1631
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_bool",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2746,
+    2754
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:ae3b0798035b2b401234b17f8c547b468303aa44d47c5db4022b983be2bdb07b",
+   "line": [
+    2746,
+    2754
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_entry4_fattr",
+   "change": "changed",
+   "old_line": [
+    4553,
+    4613
+   ],
+   "new_line": [
+    4644,
+    4697
+   ],
+   "old_sha256": "sha256:2b79d35a8343f1d2492112e9abb0e171fa19c90c22387e6f4bf01d23ff504d86",
+   "new_sha256": "sha256:5b49dc3328793b296b297d815ddd256340c289d5dbc36208bf03758cea8b716b",
+   "line": [
+    4644,
+    4697
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_opaque",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2809,
+    2822
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:1c6ab5d87d4053650ff83efc2c95f8647d4d4ff38af202cae87223b0c1b7bb7d",
+   "line": [
+    2809,
+    2822
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_opaque_fixed",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2794,
+    2806
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:87ae06b871640b17c8a71be8b2f97e4e2cbe007f773cead328b41df9a9aceb6f",
+   "line": [
+    2794,
+    2806
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_operation",
+   "change": "changed",
+   "old_line": [
+    6631,
+    6719
+   ],
+   "new_line": [
+    6707,
+    6804
+   ],
+   "old_sha256": "sha256:4bd4f05426da87b3fb1a865036ef995ab3c760ee2e00b7a89825e36ffac645a3",
+   "new_sha256": "sha256:194da3ad49da34e908b5c7073764298d2c9d29297b4b96e3e5f9b4b856049c67",
+   "line": [
+    6707,
+    6804
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_uint32_t",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2757,
+    2765
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:dcdc1078396a79ad916c39839e1bb46a0512855505e8be86211d1f15fc62edd0",
+   "line": [
+    2757,
+    2765
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_encode_uint64_t",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2778,
+    2786
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:d5b160235054e5b71632aa9bc3dc63f23722c6bfd6ffddab79b4cb14f27d5792",
+   "line": [
+    2778,
+    2786
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_release_compoundargs",
+   "change": "changed",
+   "old_line": [
+    6741,
+    6757
+   ],
+   "new_line": [
+    6826,
+    6845
+   ],
+   "old_sha256": "sha256:4a0cb9cbf290b3ba9f365c8c7050026bc6a86dec3a7c8ab87287115a98dacc28",
+   "new_sha256": "sha256:2d32e21896adcb7c2f940fd1fa17e11213b0d61d182b399bad222359658662e3",
+   "line": [
+    6826,
+    6845
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_vbuf_from_vector",
+   "change": "changed",
+   "old_line": [
+    2320,
+    2357
+   ],
+   "new_line": [
+    2342,
+    2366
+   ],
+   "old_sha256": "sha256:0bd4ba05f83d4bd7b05422a98bbe0fd0ec7b5f59a9f997543648f3351fe6e613",
+   "new_sha256": "sha256:9600eb7a43308f161328f16dd119fff509ed17ac3b92b048ea6a58047d3aef0a",
+   "line": [
+    2342,
+    2366
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "nfsd4_vbuf_to_stream",
+   "change": "changed",
+   "old_line": [
+    6266,
+    6304
+   ],
+   "new_line": [
+    6350,
+    6380
+   ],
+   "old_sha256": "sha256:61e8bdc68d091775da69e25c19eb0421ed8c31a13be8285c0bc6de3e96408776",
+   "new_sha256": "sha256:0daffcd027f9b5ad16f609cec389e8ea6ab87f369d62575c90848962fbff607f",
+   "line": [
+    6350,
+    6380
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "svcxdr_init_encode_from_buffer",
+   "change": "changed",
+   "old_line": [
+    4496,
+    4509
+   ],
+   "new_line": [
+    4586,
+    4600
+   ],
+   "old_sha256": "sha256:ef65ed3c34d7a36523c7c5a487463edf7d37a1483823b6e4a948002d041fb679",
+   "new_sha256": "sha256:d67fd824016b69be4fa8adac93f088f58ed09ebc7abfce1354b058cd6b27ed6b",
+   "line": [
+    4586,
+    4600
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "svcxdr_tmpalloc",
+   "change": "changed",
+   "old_line": [
+    125,
+    135
+   ],
+   "new_line": [
+    133,
+    136
+   ],
+   "old_sha256": "sha256:98f0d2ef6a8bfab973043d73cec4db21f5c0c4c4bed359eef8627fa111884717",
+   "new_sha256": "sha256:38d0cbb7c5f84a8ef552a5036af31e8a13912282327c89ff7d61029654c78476",
+   "line": [
+    133,
+    136
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfs4xdr.c",
+   "fn": "svcxdr_tmpalloc_release",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    118,
+    130
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:6d8083a529ebc73dff57085b84098fa2a1cc07b319d5b06223803641200c8f56",
+   "line": [
+    118,
+    130
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.c",
+   "fn": "__fh_fill_pre_attrs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    789,
+    810
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:71b6110564fc9256bff3b63d7a763d0a9b41317785dabfe1092e11a13ddb9b89",
+   "line": [
+    789,
+    810
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.c",
+   "fn": "fh_fill_post_attrs",
+   "change": "changed",
+   "old_line": [
+    818,
+    838
+   ],
+   "new_line": [
+    841,
+    864
+   ],
+   "old_sha256": "sha256:f130ad87dcba7730355ca3d036c04bb039a583d9d5418f5d5ef9f7b5bb7dddcd",
+   "new_sha256": "sha256:6f0573a263a397e85593ca6a74cf0155049590ad28ec1efec6619daf573d151d",
+   "line": [
+    841,
+    864
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.c",
+   "fn": "fh_fill_pre_attrs",
+   "change": "changed",
+   "old_line": [
+    790,
+    811
+   ],
+   "new_line": [
+    824,
+    828
+   ],
+   "old_sha256": "sha256:ee85f208a13abd99e72ad4ce570b0152294568ab8e3f6bf0a388256d5ed0b924",
+   "new_sha256": "sha256:6129e044145db5e7db19dc1aa6679019c164bc9c266966cd66ab59b583bf04a2",
+   "line": [
+    824,
+    828
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.c",
+   "fn": "fh_fill_pre_attrs_unlocked",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    830,
+    834
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:f8c798421d5a85585bc2339ef84ceebeb278a7810a1fdfd2d48df7b1ec5aa2ab",
+   "line": [
+    830,
+    834
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.c",
+   "fn": "nfsd_set_fh_dentry",
+   "change": "changed",
+   "old_line": [
+    199,
+    368
+   ],
+   "new_line": [
+    201,
+    372
+   ],
+   "old_sha256": "sha256:913f13fb11439de9025f9b72657d82d64651d19e1d906f2ce18023516b842ac6",
+   "new_sha256": "sha256:455b075410a2d3f2039ab6d319b8dcf115d190beb61687db2f6e74bd71dd0109",
+   "line": [
+    201,
+    372
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsfh.h",
+   "fn": "fh_fill_post_noop",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    369,
+    372
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:315ce6cc8d38b7f98d2ba52bf3c18d94ae7d05e11052b46ea545c4133892c622",
+   "line": [
+    369,
+    372
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_createargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1308,
+    1308
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:f482bd6771653d63d608c68f564fa0b251a50f51aa7986406b45181fc448fbd6",
+   "line": [
+    1308,
+    1308
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_diropargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1253,
+    1253
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:cb50920692b3aa791528e09d36770fe38f9c93bd37e57d7a0cf0dd1e2c89a2ba",
+   "line": [
+    1253,
+    1253
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_fhandle",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1220,
+    1220
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:45c481243a1c790d433c8dc914bd55cff6a921b2c7b12210c7d683efd13b93ff",
+   "line": [
+    1220,
+    1220
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_linkargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1341,
+    1341
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a7c39da57bb42be7455ff733bfbcaa7cc7697fe0d3a63b985a509c687c57068e",
+   "line": [
+    1341,
+    1341
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_readargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1275,
+    1275
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:55f86ee4a90065aff1c2a17d849e6cc1aa6938cee0754208666352f3cd009352",
+   "line": [
+    1275,
+    1275
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_readdirargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1385,
+    1385
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:2a02a903f4708ca42b7af557472b27fe6cfb577754afb9712a763ded539f96f2",
+   "line": [
+    1385,
+    1385
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_renameargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1330,
+    1330
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:d3905baf4ad48cc431bbb55c743a135f39a894610506d35d310c217703d11c11",
+   "line": [
+    1330,
+    1330
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_sattrargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1231,
+    1231
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:3ddec4f1631f58b2c5376d81bac31d1e7dc6d5155c4ad9469b33ee061186c9d6",
+   "line": [
+    1231,
+    1231
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_symlinkargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1352,
+    1352
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:79eb8a3cddfa6ea3d0716ad58697242fbfe063131684953c0ff40224fbcbc396",
+   "line": [
+    1352,
+    1352
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_decode_writeargs",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1297,
+    1297
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:e2a529c7b7d06d93f71e1976ba89f110af89a81d18b5b738101d3675ec4f749e",
+   "line": [
+    1297,
+    1297
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_attrstat",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1221,
+    1221
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:32caad0b5a12d5f251dbe96bdbe4a75b58fe069d196134010b994778fe413292",
+   "line": [
+    1221,
+    1221
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_diropres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1254,
+    1254
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:0dd430fe4a84fe0cebb35fd9a94a90df567b4206a40ed4f632453721e5b88d8a",
+   "line": [
+    1254,
+    1254
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_nfsstat",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1320,
+    1320
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:8eba86c7eedb986ecc97b55eea2d7fa88d03d2b5ce96bff6bf0a52aeaf339f62",
+   "line": [
+    1320,
+    1320
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_readdirres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1386,
+    1386
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:477262ba59681182c3441b3e839b8be56cf80e6372a897d6f7b46968e8b91b84",
+   "line": [
+    1386,
+    1386
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_readlinkres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1265,
+    1265
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:84976cdca3c0f0a2fdcfcd8a0d615b460402e11050acf0304b28c27bac28f1f4",
+   "line": [
+    1265,
+    1265
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_readres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1276,
+    1276
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:ff3030ec8fc3792bfa018477de9e3253f554c7311975b359d82771d0d0f7149e",
+   "line": [
+    1276,
+    1276
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfs_svc_encode_statfsres",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1397,
+    1397
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:2cf1927ad9efcea754ae9c30381e7c69aa65d554c06a1489e22ac05d2d938741",
+   "line": [
+    1397,
+    1397
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_create",
+   "change": "changed",
+   "old_line": [
+    747,
+    747
+   ],
+   "new_line": [
+    1307,
+    1307
+   ],
+   "old_sha256": "sha256:d046b04911bd7f4a1fa6666e71181523e1cf76234cc28c082fa1a3e0bd1c3790",
+   "new_sha256": "sha256:97b5a68a47c3c18ad402f78bf93d8cf9c8cd85a5d0eb245ea94612723c15edf3",
+   "line": [
+    1307,
+    1307
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_getattr",
+   "change": "changed",
+   "old_line": [
+    654,
+    654
+   ],
+   "new_line": [
+    1219,
+    1219
+   ],
+   "old_sha256": "sha256:81f396b97a870a0d1a8cd5af6543b827613476b1daa339f65567f5f57fe741b4",
+   "new_sha256": "sha256:0d5f5fad3c3a2432e1a32a5e3374e5541eda6a4e126f0fa7297dbf76d4e00fbf",
+   "line": [
+    1219,
+    1219
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_link",
+   "change": "changed",
+   "old_line": [
+    781,
+    781
+   ],
+   "new_line": [
+    1340,
+    1340
+   ],
+   "old_sha256": "sha256:73023201ce76fae3b980806e1565c7581d880cccff2b842ea976bab4258b9b2c",
+   "new_sha256": "sha256:053e6bc946be35e5ea43eaed29057fccc4f60e94ee4e1c642c617578c52115e4",
+   "line": [
+    1340,
+    1340
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_lookup",
+   "change": "changed",
+   "old_line": [
+    689,
+    689
+   ],
+   "new_line": [
+    1252,
+    1252
+   ],
+   "old_sha256": "sha256:5e1afca78c7250552bdc20febe84ee0b0b5a4e11e812c91866c44b511201f58a",
+   "new_sha256": "sha256:429d62202f59e8da9c655e5e4db9445865b5236b57eefb7ac2049d492ca0bef3",
+   "line": [
+    1252,
+    1252
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_mkdir",
+   "change": "changed",
+   "old_line": [
+    803,
+    803
+   ],
+   "new_line": [
+    1362,
+    1362
+   ],
+   "old_sha256": "sha256:e9f1613a260090ebbf2e6be415840d2758d311adc83449f91b8790504d60fc48",
+   "new_sha256": "sha256:b2d5ac8ec8854fbdbef2439278521e22c8764b096ced060c3c0ac3d9e99cfba2",
+   "line": [
+    1362,
+    1362
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_null",
+   "change": "changed",
+   "old_line": [
+    643,
+    643
+   ],
+   "new_line": [
+    1208,
+    1208
+   ],
+   "old_sha256": "sha256:1bcbfa9b24832ca3b4899a0e4b738aa96a6174754563d2f4a860d4ea9e63e54f",
+   "new_sha256": "sha256:ae20648d76d29decaf8d6dcd2323b122908db988a65ffe69cec1788d0ca5430d",
+   "line": [
+    1208,
+    1208
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_read",
+   "change": "changed",
+   "old_line": [
+    712,
+    712
+   ],
+   "new_line": [
+    1274,
+    1274
+   ],
+   "old_sha256": "sha256:692eb0116190634f2a38ca1fdc852ce076e4fb855b2483c07b2ef5bf2dd7b295",
+   "new_sha256": "sha256:c89ba297fd5454807ace6cea4d847b4aa56f1bd30155714c867b3f9c1c3ab154",
+   "line": [
+    1274,
+    1274
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_readdir",
+   "change": "changed",
+   "old_line": [
+    826,
+    826
+   ],
+   "new_line": [
+    1384,
+    1384
+   ],
+   "old_sha256": "sha256:947788180b6320a73b3ec21613ccf07204eab4daf9a461fc6bdac2e4c0ac33e8",
+   "new_sha256": "sha256:5abaf999b641467ff080493ac3df132258d87858a019c39d7455d90f2f670155",
+   "line": [
+    1384,
+    1384
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_readlink",
+   "change": "changed",
+   "old_line": [
+    701,
+    701
+   ],
+   "new_line": [
+    1263,
+    1263
+   ],
+   "old_sha256": "sha256:68a753eb74fc5f994e5f97d184706d33966d730655b2003db51eab22f5d8c452",
+   "new_sha256": "sha256:b9eb4809a09c2e745bc4135a58e9ff2966419e70e6c6e32d45f3ad064d12d89b",
+   "line": [
+    1263,
+    1263
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_remove",
+   "change": "changed",
+   "old_line": [
+    759,
+    759
+   ],
+   "new_line": [
+    1318,
+    1318
+   ],
+   "old_sha256": "sha256:1cad47e8a1b17e1244c8359ae4f00438b0511e462ab42a91b0fb2fb7256e653e",
+   "new_sha256": "sha256:ccc91486077c2acbbcb77bee2e62acca73219b60ba3c1974d1229236a0911a6a",
+   "line": [
+    1318,
+    1318
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_rename",
+   "change": "changed",
+   "old_line": [
+    770,
+    770
+   ],
+   "new_line": [
+    1329,
+    1329
+   ],
+   "old_sha256": "sha256:adc3d0cbf165d90f8d2be2fe914db3b671314aa31f85471917adf146072e2d0b",
+   "new_sha256": "sha256:504a177f210598fc205d4bf16e1bcf3bd75b959a551e0f398272e7955fdde235",
+   "line": [
+    1329,
+    1329
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_rmdir",
+   "change": "changed",
+   "old_line": [
+    815,
+    815
+   ],
+   "new_line": [
+    1373,
+    1373
+   ],
+   "old_sha256": "sha256:88a32b69843ea8495b3b2deeb41726c36f4b1eb28c9a4a4306d96d6f5e9e223f",
+   "new_sha256": "sha256:9e0afb996e8073649cc282ee0c152142f380990a15a9d3d5f86a270072f11525",
+   "line": [
+    1373,
+    1373
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_root",
+   "change": "changed",
+   "old_line": [
+    678,
+    678
+   ],
+   "new_line": [
+    1241,
+    1241
+   ],
+   "old_sha256": "sha256:f87bd1b5576ddf8c75551bcbfc8ccdb0a68dbbc9fdb5383e8b48998d2e08b09d",
+   "new_sha256": "sha256:b3b517b25c5b83f3766be92be38f86ef13923a9fa062ee06a17879b1bf373838",
+   "line": [
+    1241,
+    1241
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_setattr",
+   "change": "changed",
+   "old_line": [
+    666,
+    666
+   ],
+   "new_line": [
+    1230,
+    1230
+   ],
+   "old_sha256": "sha256:2eca7460554db4315d796be00dfe72c62b22c81e341609e522dfffaabe0f4346",
+   "new_sha256": "sha256:e73b9ef927bede38dce40b95884bcf36e4c09bd497144e495d403e7a7a5c5744",
+   "line": [
+    1230,
+    1230
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_statfs",
+   "change": "changed",
+   "old_line": [
+    836,
+    836
+   ],
+   "new_line": [
+    1395,
+    1395
+   ],
+   "old_sha256": "sha256:4cb3ee28949f0061f8c31f82de640cd8c3d9ab9c54941445adb20162bacfeeef",
+   "new_sha256": "sha256:f7e41a2ba274561573a573610666ada2d250bd05013bfd2a07183ed8df2e1a1e",
+   "line": [
+    1395,
+    1395
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_symlink",
+   "change": "changed",
+   "old_line": [
+    792,
+    792
+   ],
+   "new_line": [
+    1351,
+    1351
+   ],
+   "old_sha256": "sha256:2fb1dbcfacf7d2beb3aa15e167627df5dbc193a78516eace5a19740c39ecb266",
+   "new_sha256": "sha256:12fd13213aeb1cae9d5fc9a9d94662cd60ee946227a601a13f8de7e0bcafc468",
+   "line": [
+    1351,
+    1351
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_write",
+   "change": "changed",
+   "old_line": [
+    735,
+    735
+   ],
+   "new_line": [
+    1296,
+    1296
+   ],
+   "old_sha256": "sha256:6282789cb25e2e3e2c86e6bd1b1d65c868439c8de0c1811f3ae072ec70702725",
+   "new_sha256": "sha256:7ff579ff40b5c347b202baf5383e4a9cfdde92741a505c4c5502af61e0c44972",
+   "line": [
+    1296,
+    1296
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfsproc.c",
+   "fn": "nfsd_proc_writecache",
+   "change": "changed",
+   "old_line": [
+    724,
+    724
+   ],
+   "new_line": [
+    1285,
+    1285
+   ],
+   "old_sha256": "sha256:20fa19bf264ba738b2d55c271d08d89c4622f8e2c76d84d3430f9089b666e04c",
+   "new_sha256": "sha256:594ad1a01fb6bf067d224e0fa2549df6f36512609e6b48346dcc85b94f30ad23",
+   "line": [
+    1285,
+    1285
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfssvc.c",
+   "fn": "nfsd_rpcbind_set",
+   "change": "changed",
+   "old_line": [
+    845,
+    853
+   ],
+   "new_line": [
+    877,
+    885
+   ],
+   "old_sha256": "sha256:a145c407c4777a695e5d98026427a453a8c230b7113f1acb3110b655156ca1a9",
+   "new_sha256": "sha256:58b79068b801de393a9f568fabfe4d2ecdbfe8f98b541952d11cf718e3a9dcb5",
+   "line": [
+    877,
+    885
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfssvc.c",
+   "fn": "nfsd_v4client",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    205,
+    208
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:c6569f00beaaeeb4f7d15ab6b987be883735eb61462078e3d38a2d9bc1b035bf",
+   "line": [
+    205,
+    208
+   ]
+  },
+  {
+   "file": "fs/nfsd/nfssvc.c",
+   "fn": "nfsd_version_registerable",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    856,
+    874
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:705e05e7f90eb60790b1c347619a00f1d3000a89abac02d825a625a9d29531cc",
+   "line": [
+    856,
+    874
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_access",
+   "change": "changed",
+   "old_line": [
+    831,
+    887
+   ],
+   "new_line": [
+    814,
+    871
+   ],
+   "old_sha256": "sha256:fde8b0839b5877397ff7e2ffadee051429f671efce9d43cf99d769f820d4f568",
+   "new_sha256": "sha256:3128fe24d9616dbfffe3caab162c320c30256b9fcb9d7e1b799c567a309069b7",
+   "line": [
+    814,
+    871
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_buffered_filldir",
+   "change": "changed",
+   "old_line": [
+    2395,
+    2418
+   ],
+   "new_line": [
+    2345,
+    2368
+   ],
+   "old_sha256": "sha256:eccdf6ce1234060c6156f71a8619d4875e7358e2b701f35bd4d1bcbed56778ee",
+   "new_sha256": "sha256:cf0bf474ae26d6fcef50faa890c18b67b3d8892d4bf3d1889a8ce4c48f3a239a",
+   "line": [
+    2345,
+    2368
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_clone_file_range",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    719,
+    731
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:d648848eabe0a26140ddd245abf5e1bc820c9e8e98a9e6c1f6d3796abdb6561b",
+   "line": [
+    719,
+    731
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_clone_sync_range",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    745,
+    763
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:35c0d839690955b4cb2a47209e7dea017c13a2df696e3c6c27e869b19b45d3a4",
+   "line": [
+    745,
+    763
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_commit",
+   "change": "changed",
+   "old_line": [
+    1673,
+    1725
+   ],
+   "new_line": [
+    1638,
+    1690
+   ],
+   "old_sha256": "sha256:956963b2b73fca504a53672b46830472e6835eefea16534741f37cfbae5bc434",
+   "new_sha256": "sha256:2593ed64da430bb7cef99ce2743e9a2dba0133327743dd828c22e5dda33d8e44",
+   "line": [
+    1638,
+    1690
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_cross_mnt",
+   "change": "changed",
+   "old_line": [
+    128,
+    183
+   ],
+   "new_line": [
+    129,
+    190
+   ],
+   "old_sha256": "sha256:64d3f83ae9484be785c8a2dddd50c85720ba80aeb823c40d36e952300bcff7f8",
+   "new_sha256": "sha256:9a90d0aa4cc32bb52e032e089c4b046bcbfe308e85ce078cb73308b30b02e7f9",
+   "line": [
+    129,
+    190
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_finish_read",
+   "change": "changed",
+   "old_line": [
+    1055,
+    1072
+   ],
+   "new_line": [
+    1039,
+    1055
+   ],
+   "old_sha256": "sha256:56d43a0f6dcc773737192b86791c34ab720d7b09b53ca0f50df4e152d42b3cbb",
+   "new_sha256": "sha256:4afd00e1684382ee8f96cf1bdd9c434ac256c12bf25dc32d14231ea1376b282a",
+   "line": [
+    1039,
+    1055
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_lookup",
+   "change": "changed",
+   "old_line": [
+    317,
+    344
+   ],
+   "new_line": [
+    326,
+    350
+   ],
+   "old_sha256": "sha256:9dcdbd197b9253ebca112d6613ff944a762108524664f35270e28b648f732765",
+   "new_sha256": "sha256:b61d8bcf20ba6cc0fdeb825b7a9c37dfaa76c4800d43a9f35f29c44730d4f1ab",
+   "line": [
+    326,
+    350
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_lookup_dentry",
+   "change": "changed",
+   "old_line": [
+    245,
+    294
+   ],
+   "new_line": [
+    252,
+    303
+   ],
+   "old_sha256": "sha256:c4129d0047fb9b2e048a70fab8c2652f4e5ddeaac0fd35cf6b29debdf455bfdf",
+   "new_sha256": "sha256:b0414299d4aa885f4d72b53faf599d664daf9e639a8d5caefae4bfcd9300dd9a",
+   "line": [
+    252,
+    303
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_maybe_reset_write_verifier",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    364,
+    379
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:3cc75d2e9d246e70541495cac9d340e418ba1d5a891e8c14f7a0073e3a4fcf08",
+   "line": [
+    364,
+    379
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_readdir",
+   "change": "changed",
+   "old_line": [
+    2509,
+    2540
+   ],
+   "new_line": [
+    2508,
+    2538
+   ],
+   "old_sha256": "sha256:43b519e876c5fb714f7d395bca119b8eb688d1a075bbfac67314b209136111f8",
+   "new_sha256": "sha256:0993f71fb8d7d9c5437d90564f2b30cd91aad4c045e84a12e6f34532262ea8d1",
+   "line": [
+    2508,
+    2538
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_readdir_close",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2479,
+    2487
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:34bc093f44b7ceb2a808a6771565ad55ad3488126ac1ec24a360b41a66d33bf6",
+   "line": [
+    2479,
+    2487
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_readdir_next",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2438,
+    2470
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:ee15f72aa8738810a18b5a9105bfb4453de60eec9ed83fcb11ef1b6ee524f784",
+   "line": [
+    2438,
+    2470
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_readdir_open",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    2385,
+    2424
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:0491b715b887224ef2349b5ed5dad6414477532f81f90a199b4eba1b4931aa9f",
+   "line": [
+    2385,
+    2424
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_splice_read",
+   "change": "changed",
+   "old_line": [
+    1086,
+    1104
+   ],
+   "new_line": [
+    1069,
+    1079
+   ],
+   "old_sha256": "sha256:9cba7955e7bdb92f59c3f114b4a37ab20e576450e776d953a4269f36a01b703f",
+   "new_sha256": "sha256:fb3532367503b6b269d69f7718fc409fd8fddf025ce326ccd46543e7eaabd19f",
+   "line": [
+    1069,
+    1079
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_vfs_write",
+   "change": "changed",
+   "old_line": [
+    1436,
+    1548
+   ],
+   "new_line": [
+    1411,
+    1513
+   ],
+   "old_sha256": "sha256:5171179c04b369051543e0c47cccba85836c17db1da6411a634611cd8887c2a8",
+   "new_sha256": "sha256:aac7789b87a62e8815ed4156bacaba98a34dfc897c7408b6ffffa02c5aed274e",
+   "line": [
+    1411,
+    1513
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfsd_write",
+   "change": "changed",
+   "old_line": [
+    1631,
+    1650
+   ],
+   "new_line": [
+    1596,
+    1615
+   ],
+   "old_sha256": "sha256:2f3d23e72c86dfbcfe1dfecee4ddf17c9e72596c360a158bae6481b3f1b96503",
+   "new_sha256": "sha256:0280cb89e63c40686cae39502891768b7216b131e1e3d3290829ccb8d4481526",
+   "line": [
+    1596,
+    1615
+   ]
+  },
+  {
+   "file": "fs/nfsd/vfs.c",
+   "fn": "nfserrno",
+   "change": "changed",
+   "old_line": [
+    66,
+    119
+   ],
+   "new_line": [
+    65,
+    120
+   ],
+   "old_sha256": "sha256:9036b24da4d28c1fc85bde29300e4612a81911aec8424268bbdb76e564ce2f4c",
+   "new_sha256": "sha256:b24047769c501d128f53fa40df6396a8bd264a141c12d324975bd3f728c61ecf",
+   "line": [
+    65,
+    120
+   ]
+  },
+  {
+   "file": "net/sunrpc/auth_gss/svcauth_gss.c",
+   "fn": "gss_read_proxy_verf",
+   "change": "changed",
+   "old_line": [
+    1047,
+    1116
+   ],
+   "new_line": [
+    1053,
+    1123
+   ],
+   "old_sha256": "sha256:f2693a568859c9db2a72eb00d3c9240729577805da534e64c44444e5e37fd690",
+   "new_sha256": "sha256:0a8e038657ca57fa054e5606305edce88f8b63cb0bd896be3b23a97a01c44eaf",
+   "line": [
+    1053,
+    1123
+   ]
+  },
+  {
+   "file": "net/sunrpc/clnt.c",
+   "fn": "call_bind_status",
+   "change": "changed",
+   "old_line": [
+    2081,
+    2158
+   ],
+   "new_line": [
+    2144,
+    2223
+   ],
+   "old_sha256": "sha256:c2c2ccef06cb81aeb2221d53793f1af5907ac22db1482a896eb4ec89b5653839",
+   "new_sha256": "sha256:aaa6f02eaa665e7ae1dbabb0140479344120eb3d5e0c81a702209adeb614ece5",
+   "line": [
+    2144,
+    2223
+   ]
+  },
+  {
+   "file": "net/sunrpc/clnt.c",
+   "fn": "call_connect_status",
+   "change": "changed",
+   "old_line": [
+    2194,
+    2286
+   ],
+   "new_line": [
+    2259,
+    2352
+   ],
+   "old_sha256": "sha256:402d5eb0a7496340000187b261470b1c02b3c0029de2cb2ba343f7ad7f2ad40a",
+   "new_sha256": "sha256:82aafbfbc1bde8f7d2d2da506b7e627af23b17c679f7df333951024c641f0abe",
+   "line": [
+    2259,
+    2352
+   ]
+  },
+  {
+   "file": "net/sunrpc/clnt.c",
+   "fn": "rpc_mark_xprt_disconnect_on_release",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    912,
+    922
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:1510f837d7a03df09312d2f7cc38628f71d2735f8545fcf606de30be8c331774",
+   "line": [
+    912,
+    922
+   ]
+  },
+  {
+   "file": "net/sunrpc/clnt.c",
+   "fn": "rpc_task_set_transport",
+   "change": "changed",
+   "old_line": [
+    1190,
+    1203
+   ],
+   "new_line": [
+    1253,
+    1266
+   ],
+   "old_sha256": "sha256:2da6a3845a70e7cc4728a7c8b73388cfc726e1326243b2a8586e8b6d241ed786",
+   "new_sha256": "sha256:8c30fe94eb426c73ab772a26a060baeee482c46a861875fb2e3f6736c4250b0a",
+   "line": [
+    1253,
+    1266
+   ]
+  },
+  {
+   "file": "net/sunrpc/rpc_pipe.c",
+   "fn": "rpc_mkpipe_dentry",
+   "change": "changed",
+   "old_line": [
+    635,
+    678
+   ],
+   "new_line": [
+    636,
+    679
+   ],
+   "old_sha256": "sha256:4c01021b07a5528352c2d30a6c638125577fcfd14eabe9ac1d5ac43594530549",
+   "new_sha256": "sha256:bfdbd84208eef15a0e38813cc88cb5ecd7dc403fc0174a369ef76503d299c047",
+   "line": [
+    636,
+    679
+   ]
+  },
+  {
+   "file": "net/sunrpc/rpcb_clnt.c",
+   "fn": "rpcb_register_call",
+   "change": "changed",
+   "old_line": [
+    403,
+    419
+   ],
+   "new_line": [
+    415,
+    447
+   ],
+   "old_sha256": "sha256:61bb385eb62939aa6251b27282365199123a2fb7a6158cc25afb616f8445dd26",
+   "new_sha256": "sha256:04f3250f2c6c22d9436431fd9df6fe541c55fc56ed1d3631dbdefd9629308f1b",
+   "line": [
+    415,
+    447
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc.c",
+   "fn": "svc_generic_rpcbind_set",
+   "change": "changed",
+   "old_line": [
+    1154,
+    1183
+   ],
+   "new_line": [
+    1156,
+    1189
+   ],
+   "old_sha256": "sha256:ba3b19af85e650059e7481e4d0bd2c41568a05dfe854f868467ca91b9338bcfe",
+   "new_sha256": "sha256:8f46e115d20b95d69e0e9cfcd97f3c93a9c6b91bb0fd87ceff8dde7755844a9a",
+   "line": [
+    1156,
+    1189
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc.c",
+   "fn": "svc_register",
+   "change": "changed",
+   "old_line": [
+    1196,
+    1224
+   ],
+   "new_line": [
+    1228,
+    1278
+   ],
+   "old_sha256": "sha256:ab9cc0cce008bbef8ba2254633ae0ec15add95764cffe67e6bfee4f89f36e21b",
+   "new_sha256": "sha256:1f0f51403eb36eefb3fd98d68e0d3d177be96583622bc8ac55711a274251eff3",
+   "line": [
+    1228,
+    1278
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc.c",
+   "fn": "svc_rpcb_failure_count",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1212,
+    1215
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:a37c64787756a9aeb53b7d96b064960057099a3c938eccadbdb5cf948ac9c7cb",
+   "line": [
+    1212,
+    1215
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_defer",
+   "change": "changed",
+   "old_line": [
+    1279,
+    1319
+   ],
+   "new_line": [
+    1305,
+    1346
+   ],
+   "old_sha256": "sha256:a889b52bfe432e6d8f33a9478af08b180f62de2cdcc9a28c4b1ab7ca770d8edf",
+   "new_sha256": "sha256:9e775f5120f472dd8d246f0ace6d4177d5843f27e9b84cbe148417f8f192e378",
+   "line": [
+    1305,
+    1346
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_deferred_recv",
+   "change": "changed",
+   "old_line": [
+    1324,
+    1347
+   ],
+   "new_line": [
+    1351,
+    1370
+   ],
+   "old_sha256": "sha256:6340ab1f964347b40be90ecbcda202227c8af357596598ef2f974f7d0016b4f9",
+   "new_sha256": "sha256:587bafd449804e2ea6a45a1ac62a2c8d56a856e42bd6e0587ffded729226e0bd",
+   "line": [
+    1351,
+    1370
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_delete_xprt",
+   "change": "changed",
+   "old_line": [
+    1107,
+    1145
+   ],
+   "new_line": [
+    1134,
+    1176
+   ],
+   "old_sha256": "sha256:0b04c5364d1eae427ed6cd78570f3d2ad0642cbcd3e7f7f50aeee600dc8b3978",
+   "new_sha256": "sha256:bb3b0919edae28b49821daacdf8dea0d9727624a78f879401bdff53d1fc15160",
+   "line": [
+    1134,
+    1176
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_handle_xprt",
+   "change": "changed",
+   "old_line": [
+    832,
+    893
+   ],
+   "new_line": [
+    841,
+    903
+   ],
+   "old_sha256": "sha256:905803d831e0957832a5bee534dd2a4768cdc3850aaf49f0d34a99c9bb6ec198",
+   "new_sha256": "sha256:9fc31724554143ed35b577e720be7355ccf1f7a675562cf8571008f405fb6aa1",
+   "line": [
+    841,
+    903
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_reserve",
+   "change": "changed",
+   "old_line": [
+    555,
+    567
+   ],
+   "new_line": [
+    562,
+    576
+   ],
+   "old_sha256": "sha256:833bccc26299e22c781e608ac68c44f51a26f5ac2ff4621490727a6dc2c1b00b",
+   "new_sha256": "sha256:05bf5be725fb94663f6bf4c3d522eed9a47e1307061940507aba33f1aaa6a024",
+   "line": [
+    562,
+    576
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_xprt_clear_rpcb_unreg",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1119,
+    1129
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:3a87ce62e6c6975d16207a976e6e7d9a2dac7d4dd881bcecf5f8babdbe4e8474",
+   "line": [
+    1119,
+    1129
+   ]
+  },
+  {
+   "file": "net/sunrpc/svc_xprt.c",
+   "fn": "svc_xprt_ready",
+   "change": "changed",
+   "old_line": [
+    472,
+    500
+   ],
+   "new_line": [
+    475,
+    503
+   ],
+   "old_sha256": "sha256:697e16bdd3d98f64425b46c19a9faad19a1d87a4e6a6f50717d29f3942edb9ec",
+   "new_sha256": "sha256:50552578f0a1397dc616ecaf6939e33c57a942b089bf41e3fbfed74d52d9bea2",
+   "line": [
+    475,
+    503
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcauth_unix.c",
+   "fn": "unix_gid_parse",
+   "change": "changed",
+   "old_line": [
+    490,
+    559
+   ],
+   "new_line": [
+    490,
+    566
+   ],
+   "old_sha256": "sha256:73cb6f67cc484b3d3ed34eb184193bf42c5f1ab40efa8af6ff284644a98a94c5",
+   "new_sha256": "sha256:f6802ac677747876cea97ec6d3b9238013b90880d9bfecb909ac9858df8dca39",
+   "line": [
+    490,
+    566
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_sock_secure_port",
+   "change": "changed",
+   "old_line": [
+    390,
+    396
+   ],
+   "new_line": [
+    353,
+    357
+   ],
+   "old_sha256": "sha256:21536c8363cee834b179df0c9658d9184ad4ce7a8ca11edfa6fdef10ee7d2f88",
+   "new_sha256": "sha256:d49cee152dd1df96e001c1477b3c1a7adc83fe7a8eb8d0e5fec45d4c5832c319",
+   "line": [
+    353,
+    357
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_accept",
+   "change": "changed",
+   "old_line": [
+    927,
+    993
+   ],
+   "new_line": [
+    889,
+    953
+   ],
+   "old_sha256": "sha256:2082171a1a1f880dc26565accfbb3b6b36f3f845ea16c7b0c90e1702894853cc",
+   "new_sha256": "sha256:264e51e73705439457832878f0f4043ac5318b9bbee789388fa067525e6e78fd",
+   "line": [
+    889,
+    953
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_at_urg_mark",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1189,
+    1194
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:30c030d5e2c8503e760411ad8c7dd130d8decf575167dd0930e20ac213670a91",
+   "line": [
+    1189,
+    1194
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_flush_pages",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1073,
+    1080
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:6abe8542eb6ad26e02c7ece01183c68ea472012b4214b6bf1468e796af79e7cd",
+   "line": [
+    1073,
+    1080
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_fragment_received",
+   "change": "changed",
+   "old_line": [
+    1130,
+    1135
+   ],
+   "new_line": [
+    1045,
+    1049
+   ],
+   "old_sha256": "sha256:da2ea283cc947203df4515a38a7dd6a1f41b58c8aca45201103e29f57d359219",
+   "new_sha256": "sha256:906ddb9afe5eb7f82aa29a8b16580726988059fbff83d2b58f8ebddba75f2087",
+   "line": [
+    1045,
+    1049
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_recv_actor",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1108,
+    1187
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:cbdc10b22be6693100cb420de4baf8a533a8bae7838e38b2bb7f75036c138a90",
+   "line": [
+    1108,
+    1187
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_recv_cmsg",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    237,
+    261
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:bf90a92cd8024f6255607f75dedae53eb8026b0fee4546c1ae055b220d758da7",
+   "line": [
+    237,
+    261
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_recv_ctrl_record",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    263,
+    334
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:08fed6b6bab01d9116d5fa68de65d1aafce40518285b779a0ee88d069886579d",
+   "line": [
+    263,
+    334
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_recv_iter_init",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1087,
+    1101
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:2bcb80302e13aa70ba2c1b54f2ea356e2df4b178edf5d3cd187e2b94149e4ad4",
+   "line": [
+    1087,
+    1101
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_recvfrom",
+   "change": "changed",
+   "old_line": [
+    1155,
+    1242
+   ],
+   "new_line": [
+    1212,
+    1345
+   ],
+   "old_sha256": "sha256:6a6e2dcfdaf1d9cee9ca54ea4222c2486f4c9bef4c0ea74aa11cf05118d0b328",
+   "new_sha256": "sha256:57761938a15d4c394f64a275a64b25d73d4e122ce7c0ef9013ded22d2dc5cf29",
+   "line": [
+    1212,
+    1345
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_tcp_restore_pages",
+   "change": "changed",
+   "old_line": [
+    995,
+    1013
+   ],
+   "new_line": [
+    955,
+    972
+   ],
+   "old_sha256": "sha256:c9588313f02d103b50357638c888662e5dea8fb8b4206da1e57f07c50ae56876",
+   "new_sha256": "sha256:edaec1d5b6c0acaf03b3e20d3c7199b78ea0fe0255c8f39f2aa9b5a19fdb0827",
+   "line": [
+    955,
+    972
+   ]
+  },
+  {
+   "file": "net/sunrpc/svcsock.c",
+   "fn": "svc_udp_has_wspace",
+   "change": "changed",
+   "old_line": [
+    785,
+    801
+   ],
+   "new_line": [
+    746,
+    762
+   ],
+   "old_sha256": "sha256:66b781055369c6dc67688961b59f5b17168f2d299d769ab92e3c378da4ec9bf3",
+   "new_sha256": "sha256:46204d5dacc4a39e5c4bcb1758886d17c692f8678da099668228a99da7eb00ed",
+   "line": [
+    746,
+    762
+   ]
+  },
+  {
+   "file": "net/sunrpc/xdr.c",
+   "fn": "xdr_init_decode",
+   "change": "changed",
+   "old_line": [
+    1606,
+    1621
+   ],
+   "new_line": [
+    1608,
+    1624
+   ],
+   "old_sha256": "sha256:2da14691426a781827924161d78b27d41897f6b7a03524c37a706b9cd8145c15",
+   "new_sha256": "sha256:cfdb5a772042847a7db57230cb6969892dd6e26a0b2c3b08ff42ca24f718aa82",
+   "line": [
+    1608,
+    1624
+   ]
+  },
+  {
+   "file": "net/sunrpc/xdr.c",
+   "fn": "xdr_init_encode",
+   "change": "changed",
+   "old_line": [
+    1140,
+    1164
+   ],
+   "new_line": [
+    1140,
+    1165
+   ],
+   "old_sha256": "sha256:9b75e81be3407d509f193add60c8f2f41a143ce44a964250560c0b73aef5a346",
+   "new_sha256": "sha256:2aca18816fe2bd123bdafc114c75d396aea9dad6f432b3696c55ad204a425524",
+   "line": [
+    1140,
+    1165
+   ]
+  },
+  {
+   "file": "net/sunrpc/xdr.c",
+   "fn": "xdr_init_encode_pages",
+   "change": "changed",
+   "old_line": [
+    1173,
+    1183
+   ],
+   "new_line": [
+    1174,
+    1185
+   ],
+   "old_sha256": "sha256:4c2909f2f7343eb7a1dd83d6910957bee00361198dc8dfb1f1662b2032d63781",
+   "new_sha256": "sha256:9f5fcefb50338407497c17306ebb3d5db46eb6dedf7f61d2d7a9469ca36299ff",
+   "line": [
+    1174,
+    1185
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_conditional_disconnect",
+   "change": "changed",
+   "old_line": [
+    826,
+    837
+   ],
+   "new_line": [
+    837,
+    843
+   ],
+   "old_sha256": "sha256:650b3828aaf314eb7afe93a255a457b4e5e93071e82a340ec824b83a9d049df9",
+   "new_sha256": "sha256:bbef4092eebb0e28a6b37dfd74005de91ff01fc2e102373f1aaeb4c7b4723ae7",
+   "line": [
+    837,
+    843
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_conditional_disconnect_locked",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    815,
+    824
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:f2f4207dcaae1a7523f93358d69e3f16620d3b55437ac530c32198dbe449e9a0",
+   "line": [
+    815,
+    824
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_init_bc_request",
+   "change": "changed",
+   "old_line": [
+    2015,
+    2036
+   ],
+   "new_line": [
+    2109,
+    2131
+   ],
+   "old_sha256": "sha256:ed070cb81140f7637c16153639255f7784dcadac964505e0a654decf4935a5e4",
+   "new_sha256": "sha256:b2b101bd6c54ef029084d997371fc898c8df1618736928b97f816023cf81e229",
+   "line": [
+    2109,
+    2131
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_mark_matching_reqs_disconnect_on_release",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1489,
+    1514
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:f1fb1d6863c7316b25d3a58fcdece33fa4e0e49c2b192c40dfe10359b55e0c7c",
+   "line": [
+    1489,
+    1514
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_release",
+   "change": "changed",
+   "old_line": [
+    1978,
+    2011
+   ],
+   "new_line": [
+    2058,
+    2105
+   ],
+   "old_sha256": "sha256:b3f02ae16da4805cba2ccd96bcfbe672c70aa4797adf91224bf351f33411c815",
+   "new_sha256": "sha256:ba4a852b5169cb1194d8eb0d36764a307276e6553b9a80390ea1c0d92fd33073",
+   "line": [
+    2058,
+    2105
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_request_init",
+   "change": "changed",
+   "old_line": [
+    1900,
+    1921
+   ],
+   "new_line": [
+    1979,
+    2001
+   ],
+   "old_sha256": "sha256:83ef7765dc85174c9719d6c769d2a589eb9d8ad1b1cc0b601c6b4a86a6587252",
+   "new_sha256": "sha256:372d6e8d1ac025a8e3f0c4387f3dbfae4b28f621f89ecf4f756b06b89da286cf",
+   "line": [
+    1979,
+    2001
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_request_mark_disconnect_on_release",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1455,
+    1462
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:ba74aee5bf3ccaefd7aeebdd3c5f9c84e1995be7525e44488ae188ba76897c0a",
+   "line": [
+    1455,
+    1462
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprt.c",
+   "fn": "xprt_request_matches",
+   "change": "new",
+   "old_line": null,
+   "new_line": [
+    1444,
+    1452
+   ],
+   "old_sha256": null,
+   "new_sha256": "sha256:38c66b356968a45e39c1c5d47fddb3de1b74e72f597dfd55b17cc9d40393765f",
+   "line": [
+    1444,
+    1452
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprtsock.c",
+   "fn": "xs_nospace",
+   "change": "changed",
+   "old_line": [
+    846,
+    869
+   ],
+   "new_line": [
+    847,
+    870
+   ],
+   "old_sha256": "sha256:a6a8785b59060a92f05516a368aefff6efb8b8419b36a807a44b9479c2a5b864",
+   "new_sha256": "sha256:d6e2416a9a089274b00ab248b6f5db83f9134878af94848eeba71d80c7cf521e",
+   "line": [
+    847,
+    870
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprtsock.c",
+   "fn": "xs_setup_tcp_tls",
+   "change": "changed",
+   "old_line": [
+    3484,
+    3565
+   ],
+   "new_line": [
+    3486,
+    3567
+   ],
+   "old_sha256": "sha256:bcfa0fae440a4dd4ab2ed40fbd87af2cf03cd683e3148464ab00ac401f97e697",
+   "new_sha256": "sha256:99159e0783fffd93ce6879c2b31621eafec48039c0ca3ce1244853709f3f305f",
+   "line": [
+    3486,
+    3567
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprtsock.c",
+   "fn": "xs_sock_recvmsg",
+   "change": "changed",
+   "old_line": [
+    420,
+    433
+   ],
+   "new_line": [
+    417,
+    434
+   ],
+   "old_sha256": "sha256:55eaa46ead2dad80b8d65f94e75c23a1ef774cec0d60f6311c8c614de3040339",
+   "new_sha256": "sha256:2981b8df17e29962b1cb2c0232e54dfb0b94872b21e906081ec35347dfa6fd7c",
+   "line": [
+    417,
+    434
+   ]
+  },
+  {
+   "file": "net/sunrpc/xprtsock.c",
+   "fn": "xs_write_space",
+   "change": "changed",
+   "old_line": [
+    1611,
+    1627
+   ],
+   "new_line": [
+    1612,
+    1628
+   ],
+   "old_sha256": "sha256:46646808ad53c2deb9d25a0081f6afeb6fd82fb2b8496d333ed4c29e6eeb20b5",
+   "new_sha256": "sha256:829b718a3db5b296fabb62b0d997f0ebb3affca56589e1da7674b781cab7f7c7",
+   "line": [
+    1612,
+    1628
+   ]
+  }
+ ]
+}

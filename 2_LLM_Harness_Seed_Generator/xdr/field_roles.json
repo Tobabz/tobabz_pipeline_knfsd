@@ -7,7 +7,7 @@
   "value": "seed gives a concrete value inside the type domain",
   "fixed": "seed gives a concrete value and must state it even when it is the default",
   "_notes": {
-   "nlm svid/uppid": "role=value, but it participates in NLM lock-owner identity: linux-7.3.1 fs/lockd/svcproc.c:126 `lock->svid = alock->uppid` and :199 nlmsvc_locks_init_private(fl, host, (pid_t)lock->svid). the owner is (caller_name, oh, svid), so a record that wants two distinct owners must vary oh and/or svid. it cannot be an identity_slot because slots are hex bytes and this is an int32",
+   "nlm svid/uppid": "role=value, but it participates in NLM lock-owner identity: linux-7.4-rc4 fs/lockd/svcproc.c:126 `lock->svid = alock->uppid` and :199 nlmsvc_locks_init_private(fl, host, (pid_t)lock->svid). the owner is (caller_name, oh, svid), so a record that wants two distinct owners must vary oh and/or svid. it cannot be an identity_slot because slots are hex bytes and this is an int32",
    "nlm private": "role=value. the 16-byte NSM private cookie of SM_NOTIFY carries the address, version and protocol lockd matches the rebooted host on (fs/lockd/host.c:585 nlm_host_rebooted). the agent must construct it; the harness has no way to derive it",
    "nfs3 *.name": "role=fixed, not value. a filename in diropargs3 is a path component — changing it changes which object the request touches, so it is structure, not a value to choose freely. the agent must state it",
    "nfs3 handles": "a leaf is a handle exactly when it is a varopaque with max=64 (NFS3_FHSIZE). that is unambiguous in this table: every max=64 varopaque is an nfs_fh3.data and the only other varopaque in these procedures is WRITE's payload (max=null)",

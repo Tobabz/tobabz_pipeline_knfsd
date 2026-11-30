@@ -118,8 +118,8 @@ read)
     sleep "${LEAK_GAP:-3}"
     srv "sudo bash -c 'echo scan > $K; sleep 1; cat $K'" </dev/null > "$W.leak.scan2.part" || exit 1
     mv "$W.leak.scan2.part" "$W.leak.scan2.txt"
-    echo "  kmemleak scan1 $(grep -c '^unreferenced object' "$W.leak.scan1.txt" || true) ·" \
-         "scan2 $(grep -c '^unreferenced object' "$W.leak.scan2.txt" || true)"
+    echo "  kmemleak scan1 $(grep -c '^unreferenced object' "$W.leak.scan1.txt" || true) (diagnostic) ·" \
+         "scan2 $(grep -c '^unreferenced object' "$W.leak.scan2.txt" || true) (verdict)"
   fi
   SLABS="$($P --slabs "$H" --kernel "$KERNEL" 2>/dev/null | tr '\n' ' ')"
   W="$W" SLABS="$SLABS" S2="$S2" python3 - "$OBS" <<'PY' || exit 1

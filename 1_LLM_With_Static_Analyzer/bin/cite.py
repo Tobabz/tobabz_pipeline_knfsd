@@ -3,7 +3,7 @@ import pathlib
 import re
 
 PREP = pathlib.Path(__file__).resolve().parent.parent.parent / "0_Pipeline_Preparation"
-SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 
 _T = {}
 

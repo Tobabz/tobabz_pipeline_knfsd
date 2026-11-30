@@ -11,7 +11,7 @@ USAGE = "usage: nfs4_tables.py OUT.json   (the environment variables PREP, SRC)"
 PREP = os.environ.get(
     "PREP", str(pathlib.Path(__file__).resolve().parents[2] / "0_Pipeline_Preparation"))
 SRC = (os.environ.get("SRC") or os.environ.get("KERNEL_SRC")
-       or str(pathlib.Path(PREP) / "work/src/linux-7.3.1"))
+       or str(pathlib.Path(PREP) / "work/src/linux-7.4-rc4"))
 
 OPNUM_H = "include/linux/nfs4.h"
 DEC_C = "fs/nfsd/nfs4xdr.c"

@@ -226,11 +226,13 @@ R["resolved_slots_with_candidates"] = len(CAND)
 
 decl_rows = []
 for r in jl(os.path.join(EV, "entry_tables.jsonl")):
-    if r.get("supported") is False:
+    if r.get("supported") is False or r.get("verified") is False:
         continue
     decl_rows.append(dict(table=r["table"], member=r["role"], fn=r["fn"],
                           file=r["file"], line=int(r["line"])))
 for r in jl(os.path.join(EV, "ops_tables.jsonl")):
+    if r.get("verified") is False:
+        continue
     decl_rows.append(dict(table=r["table"], member=r.get("member", ""), fn=r["fn"],
                           file=r["file"], line=int(r["line"]),
                           inst=r.get("instance", "")))
@@ -307,7 +309,7 @@ def _fam_of_prog(tok):
     return tok
 
 _pd = {r["key"]: r["fn"] for r in jl(os.path.join(EV, "ops_tables.jsonl"))
-       if r["table"] == "svc_version" and r.get("member") == "vs_dispatch"}
+       if r.get("verified") is not False and r["table"] == "svc_version" and r.get("member") == "vs_dispatch"}
 _tp = {"nfsd_procedures2": "nfsd v2", "nfsd_procedures3": "nfsd v3",
        "nfsd_procedures4": "nfsd v4", "nfsd_acl_procedures2": "nfsacl v2",
        "nfsd_acl_procedures3": "nfsacl v3", "nlmsvc_procedures": "lockd v1-v4",
@@ -494,7 +496,7 @@ def decl_fns(r):
 
 
 ET = jl(os.path.join(EV, "entry_tables.jsonl"))
-entry_rows = [r for r in ET if r.get("supported") is not False]
+entry_rows = [r for r in ET if r.get("supported") is not False and r.get("verified") is not False]
 roots = {}
 root_miss = []
 ENTRY_FNS = set()
@@ -520,7 +522,8 @@ for r in entry_rows:
     e["ops"].update(ops)
     ENTRY_FNS.update(cands)
 R["entry_rows_nonstub"] = len(entry_rows)
-R["entry_rows_stub"] = len(ET) - len(entry_rows)
+R["entry_rows_stub"] = sum(r.get("supported") is False for r in ET)
+R["entry_rows_unverified"] = sum(r.get("verified") is False for r in ET)
 R["entry_root_labels"] = len(roots)
 R["entry_rows_unmappable"] = root_miss
 
@@ -816,6 +819,8 @@ V["top_indegree"] = hub
 PL = jl(os.path.join(EV, "pipeline.jsonl"))
 pl_fns = []
 for r in PL:
+    if r.get("verified") is False:
+        continue
     if r["fn"] not in [x[0] for x in pl_fns]:
         pl_fns.append((r["fn"], r["stage"]))
 pl_stat = []
@@ -840,7 +845,7 @@ V["pipeline_unreachable"] = [x["fn"] for x in pl_stat if x["state"] != "reachabl
 
 BD = jl(os.path.join(EV, "boundary.jsonl"))
 bd = []
-for fn in sorted({r["fn"] for r in BD}):
+for fn in sorted({r["fn"] for r in BD if r.get("verified") is not False}):
     ks = [k for k in BYNAME.get(fn, ()) if k in DEFINED and k not in MACRO]
     x = None
     for k in ks:

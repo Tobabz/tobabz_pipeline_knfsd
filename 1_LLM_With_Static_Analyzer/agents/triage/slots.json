@@ -1,0 +1,15 @@
+{
+  "template_version": "v0",
+  "relations": {
+    "id": "relations.v0",
+    "text": "The call graph only knows \"A calls B\". It does not know \"A and B handle the same stateid\",\n\"A takes a lock that B releases\", \"A allocates what B frees\". That is what you are looking\nfor: the same value flowing through (a function that decodes and a function that consumes),\nthe same object being handled, the same lock being handled, or paired operations\n(OPEN/CLOSE, LOCK/LOCKU, get/put)."
+  },
+  "example": {
+    "id": "example.v0",
+    "text": "```jsonc\n{\n  \"file\": \"<the file you scanned>\",\n  \"scanned\": [1, 1200],\n  \"bundles\": [{\n    \"hypothesis\": \"a length decoded from the request looks like it is never compared against the target buffer size\",\n    \"suspect_class\": [\"memory\"],\n    \"anchor\": {\"file\": \"<file>\", \"line\": 0},\n    \"ranges\": [\n      {\"file\": \"<file>\", \"line\": [0, 0], \"why\": \"decodes the length\"},\n      {\"file\": \"<other file>\", \"line\": [0, 0], \"why\": \"copies using that length\"}\n    ],\n    \"priority\": {\n      \"attacker_control\": {\"score\": 3, \"reason\": \"one request field selects the unchecked length\"},\n      \"evidence\": {\"score\": 2, \"reason\": \"the missing bound is visible only across decode and copy functions\"},\n      \"impact\": {\"score\": 3, \"reason\": \"the hypothesis is an attacker-sized memory write\"}\n    },\n    \"also_need\": [\"struct <args_struct>\", \"<the allocator it uses>\"],\n    \"confidence\": \"low\"\n  }]\n}\n```"
+  },
+  "pitfalls": {
+    "id": "pitfalls.v0",
+    "text": ""
+  }
+}

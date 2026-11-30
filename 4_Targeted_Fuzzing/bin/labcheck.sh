@@ -280,7 +280,7 @@ check_leak_kmemleak() {
   local rc=$?
   if [ "$rc" = 0 ]; then
     write_ev leak_kmemleak ok \
-      "the positive control: saw the object leaked on purpose in both scans · no traffic 0" \
+      "the positive control: saw the object leaked on purpose in the final scan · no traffic 0" \
       "{\"scan1\": ${LK_N1:-0}, \"scan2\": ${LK_N2:-0}, \"notraffic\": ${LK_NT:-0}, \"module\": \"${LK_MOD:-}\"}" || return 1
     return 0
   fi

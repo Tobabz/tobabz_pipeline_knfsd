@@ -58,7 +58,7 @@ def cand_files(d):
 
 S1 = HERE.parent
 PREP = S1.parent / "0_Pipeline_Preparation"
-SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 
 _T = {}
 _SURF = None
@@ -168,6 +168,12 @@ def weak_key(rec):
     if fn is None:
         fn = f"@{loc.get('line')}"
     return (u.get("file") or loc.get("file"), fn, h.get("class"))
+
+
+def s0_location_score(fact):
+    if fact.get("bypass"):
+        return 3
+    return {"G0": 2, "G1": 1}.get(fact.get("gate"), 0)
 
 
 FAR_LINES = 50

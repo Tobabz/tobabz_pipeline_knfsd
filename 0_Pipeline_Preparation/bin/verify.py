@@ -6,7 +6,7 @@ ARGS = sys.argv[2:]
 PROMOTE = "--promote" in ARGS
 WRITE_NUM = "--write-numbers" in ARGS
 EV = P / "evidence"
-SRC = P / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = P / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 
 CANDS = ["surface.jsonl", "out_of_scope_reach.jsonl", "surface_meta.json"]
 
@@ -48,13 +48,20 @@ def line_of(rel, n):
     L = src_cache[rel]
     return L[n - 1] if L and 0 < n <= len(L) else None
 
-print("\n[1] quotes vs the source, all of them")
-tot = bad = 0
+print("\n[1] verified quotes vs the source (unverified rows counted separately)")
+tot = bad = skipped = 0
 badlist = []
+unverified_bad = []
 for name in ("entry_tables", "ops_tables", "pipeline", "boundary"):
     rows = jl(EV / f"{name}.jsonl")
     n = b = 0
     for r in rows:
+        if r.get("verified") is False:
+            skipped += 1
+            reason = r.get("note") or r.get("why") or ""
+            if not reason.startswith("UNVERIFIED on Linux 7.4-rc4:"):
+                unverified_bad.append(f"{name} row {r.get('id') or r.get('fn') or "?"}")
+            continue
         for fld_f, fld_l, fld_q in (("file", "line", "quote"),):
             if r.get(fld_q) is None or r.get(fld_l) is None:
                 continue
@@ -68,7 +75,9 @@ for name in ("entry_tables", "ops_tables", "pipeline", "boundary"):
                 b += 1; badlist.append(f"{name}.guard {g['file']}:{g['line']}")
     tot += n; bad += b
     print(f"    {name:14} {n - b}/{n}")
-ok("every quote matches", bad == 0, f"{tot - bad}/{tot}" + (f", mismatch example: {badlist[:3]}" if badlist else ""))
+ok("every unverified row has an explicit reason", not unverified_bad,
+   f"{skipped} rows" + (f", bad: {unverified_bad[:3]}" if unverified_bad else ""))
+ok("every verified quote matches", bad == 0, f"{tot - bad}/{tot}, unverified rows {skipped}" + (f", mismatch example: {badlist[:3]}" if badlist else ""))
 
 _surf = cand("surface.jsonl")
 print(f"\n[2] {_surf.name} consistency" + ("  (candidate, before promotion)" if _surf.suffix == ".new" else ""))
@@ -519,7 +528,8 @@ ok("the measurement conditions are recorded (timers stopped, and for how long)",
 
 print("\n[4] the entry tables vs the map")
 entry = jl(EV / "entry_tables.jsonl")
-live = {r["fn"] for r in entry if r.get("supported") is not False}
+live = {r["fn"] for r in entry
+        if r.get("supported") is not False and r.get("verified") is not False}
 have = {r["fn"] for r in rows} | {r["fn"] for r in jl(cand("out_of_scope_reach.jsonl"))}
 missing = sorted(live - have)
 ok("every non-stub entry function is in the map", not missing, f"{len(missing)} missing")
@@ -527,6 +537,16 @@ if missing:
     print(f"      example: {missing[:5]}")
 
 print("\n[5] scope separation (both ways)")
+_report = P / "work" / "ql" / "out" / "report.json"
+try:
+    _rx_net = json.loads(_report.read_text()).get("rx_ingress_net_fns")
+except (OSError, json.JSONDecodeError):
+    _rx_net = None
+ok("network ingress functions remain as graph boundary nodes",
+   isinstance(_rx_net, int) and _rx_net > 0,
+   f"rx_ingress_net_fns={_rx_net!r}" if _rx_net is not None
+   else f"missing or invalid: {_report}")
+
 leak = [r["fn"] for r in rows if r.get("file") and not _ins(r["file"])]
 ok("nothing out of scope in the map", not leak, f"{len(leak)}")
 

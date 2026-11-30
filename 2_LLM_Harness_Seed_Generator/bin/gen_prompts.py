@@ -893,8 +893,9 @@ def prompt(rec, T, R):
                leak       **kmemleak.** It runs only on the KASAN kernel (only that one
                           has DEBUG_KMEMLEAK). Per pair the machine does: clear ->
                           the trigger -> two scans -> compares the backtraces of what is left with
-                          the target function. It is a report **only when it is in both scans and
-                          the stack goes through the target function**; a backtrace that was in the
+                          the target function. A 7.4 scan already confirms suspects with two internal
+                          passes, so scan1 is diagnostic and it is a report **when it is in the final
+                          scan2 and the stack goes through the target function**; a backtrace that was in the
                           baseline (before the trigger) is background. So the fields are `spec`
                           (which allocation is not freed, and why) and **control**
                           - attach, read and predicate are

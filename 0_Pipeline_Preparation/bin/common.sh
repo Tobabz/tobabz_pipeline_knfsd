@@ -2,7 +2,7 @@
 
 PREP="${PREP:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 WORK=$PREP/work
-SRC="${KERNEL_SRC:-$WORK/src/linux-7.3.1}"
+SRC="${KERNEL_SRC:-$WORK/src/linux-7.4-rc4}"
 CODEQL=$WORK/codeql/codeql/codeql
 export PATH=$WORK/codeql/codeql:$PATH
 

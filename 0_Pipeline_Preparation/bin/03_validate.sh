@@ -11,12 +11,22 @@ mkdir -p "$OUT"
 fail=0
 
 q() {
-  local d; d=$(mktemp -d) || die "cannot make a temporary directory"
+  local d rc; d=$(mktemp -d) || die "cannot make a temporary directory"
   printf '%s\n' "$1" > "$d/q.ql"
-  cp "$WORK/ql/qlpack.yml" "$WORK/ql/codeql-pack.lock.yml" "$d/" 2>/dev/null
-  $CODEQL query run --database="$DB" "$d/q.ql" --output="$d/q.bqrs" >/dev/null 2>&1 \
-    && $CODEQL bqrs decode --format=csv --no-titles "$d/q.bqrs" | tr -d '"' > "$2"
-  local rc=$?
+  if ! cp "$PREP/ql/qlpack.yml" "$d/"; then
+    echo "  !! cannot copy the validation query pack" >&2
+    : > "$2"; rm -rf "$d"; fail=1; return 1
+  fi
+  cp "$PREP/ql/codeql-pack.lock.yml" "$d/" 2>/dev/null || true
+  if $CODEQL query run --database="$DB" "$d/q.ql" --output="$d/q.bqrs" >/dev/null 2>&1 \
+      && $CODEQL bqrs decode --format=csv --no-titles "$d/q.bqrs" | tr -d '"' > "$2"; then
+    rc=0
+  else
+    rc=$?
+    echo "  !! CodeQL validation query failed: $(basename "$2")" >&2
+    : > "$2"
+    fail=1
+  fi
   rm -rf "$d"
   return $rc
 }
@@ -89,7 +99,18 @@ if [ -f "$SZ" ]; then
 else echo "  no src.zip - skipped"; fi
 
 log "[5/5] source tarball hash"
-(cd "$WORK/src" && sha256sum -c --ignore-missing <(grep "$(basename "$SRC").tar.xz" sha256sums.asc) 2>&1 | tail -1)
+archive="$(basename "$SRC").tar.xz"
+if [ -f "$WORK/src/$archive" ] && [ -f "$WORK/src/sha256sums.asc" ]; then
+  if hash_out=$(cd "$WORK/src" && grep -F "$archive" sha256sums.asc | sha256sum -c 2>&1); then
+    echo "  $(printf '%s\n' "$hash_out" | tail -1)"
+  else
+    echo "  !! source tarball hash verification failed: $archive" >&2
+    printf '%s\n' "$hash_out" | tail -3 >&2
+    fail=1
+  fi
+else
+  echo "  source archive/checksum absent - skipped"
+fi
 
 echo
 [ $fail -eq 0 ] && echo "=== verification passed ===" || echo "=== verification failed (see the !! lines) ==="

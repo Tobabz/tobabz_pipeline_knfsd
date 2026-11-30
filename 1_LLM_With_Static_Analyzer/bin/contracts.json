@@ -26,7 +26,6 @@
   "memcmp": "compare n bytes. That both sides hold n bytes is the caller's duty. **Not constant time**",
   "memchr": "find c in the first n bytes. NULL if absent",
   "strscpy": "copy with guaranteed NUL termination. -E2BIG if truncated. **The preferred form**",
-  "strlcpy": "guarantees NUL termination but **returns the full source length** — using the return value walks out of bounds",
   "strncpy": "at most n bytes. **Appends no NUL when it fills all n**",
   "strcpy": "copy up to NUL. No bound",
   "strlen": "length up to NUL. Reads out of bounds if there is no NUL",
@@ -206,5 +205,11 @@
   "ns_capable": "whether the caller has it in the given user namespace. **A container root passes where capable() would not** (57)",
   "netlink_net_capable": "capability check for a netlink message against the socket's namespace (8)",
   "netlink_ns_capable": "the same against a given namespace (3)"
+ },
+ "_unverified": {
+  "copy.strlcpy": {
+   "contract": "guarantees NUL termination but **returns the full source length** — using the return value walks out of bounds",
+   "reason": "UNVERIFIED on Linux 7.4-rc4: strlcpy is absent from the kernel-proper contract analysis source; retain this legacy contract but do not inject it into analysis (tools copies are out of scope)"
+  }
  }
 }

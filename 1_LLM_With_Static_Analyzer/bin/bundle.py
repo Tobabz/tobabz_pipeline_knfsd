@@ -34,12 +34,14 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cfuncs
+import priority
 import provenance
+import triage_template
 
 HERE = pathlib.Path(__file__).resolve().parent
 S1 = HERE.parent
 PREP = S1.parent / "0_Pipeline_Preparation"
-SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 
 SPLIT_LINES = 2500
 
@@ -584,7 +586,10 @@ def cmd_triage_prompts(idx, args):
     _rk_rows = recheck_rows(args)
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    t = tpl("triage")
+    template_dir = pathlib.Path(
+        args.template_dir or os.environ.get("S1_TEMPLATE_DIR") or out.parent / "template"
+    )
+    tm = triage_template.prepare(template_dir)
     n = 0
     man = []
     sel = _sel(idx, args)
@@ -592,6 +597,7 @@ def cmd_triage_prompts(idx, args):
         print("no file matches the selection", file=sys.stderr)
         return 1
     for rel in sel:
+        t, fragment_ids, _ = triage_template.prompt_for_file(template_dir, rel)
         L = idx.lines(rel)
         ch = _chunks(idx, rel)
         for k, (lo, hi) in enumerate(ch, 1):
@@ -616,7 +622,12 @@ def cmd_triage_prompts(idx, args):
             name = rel.replace("/", "__") + (f".p{k}" if len(ch) > 1 else "") + ".md"
             (out / name).write_text(txt)
             man.append(
-                {"prompt": name, "file": rel, "range": [lo, hi], "bytes": len(txt)}
+                {"prompt": name, "file": rel, "range": [lo, hi], "bytes": len(txt),
+                 "template_version": tm["template_version"],
+                 "template_hash": tm["template_hash"],
+                 "agents_hash": tm["agents_hash"],
+                 "slot_ids": tm["slot_ids"],
+                 "fragment_ids": fragment_ids}
             )
             n += 1
     (out / "manifest.jsonl").write_text(
@@ -630,7 +641,19 @@ def cmd_triage_prompts(idx, args):
     }, ensure_ascii=False, indent=1) + "\n")
     tot = sum(m["bytes"] for m in man)
     d = provenance.stamp(out, "triage-prompts", args.label,
-                         select=_sel_desc(args) or None, prompts=n, bytes=tot)
+                         select=_sel_desc(args) or None, prompts=n, bytes=tot,
+                         template_version=tm["template_version"],
+                         template_hash=tm["template_hash"],
+                         template_agents_hash=tm["agents_hash"],
+                         template_slot_ids=tm["slot_ids"],
+                         template_fragments={m["prompt"]: m["fragment_ids"] for m in man},
+                         template_usage={m["prompt"]: {
+                             "template_version": m["template_version"],
+                             "template_hash": m["template_hash"],
+                             "agents_hash": m["agents_hash"],
+                             "slot_ids": m["slot_ids"],
+                             "fragment_ids": m["fragment_ids"],
+                         } for m in man})
     print(f"selected {len(sel)} files ({_sel_desc(args) or 'all'}), "
           f"{sum(idx.nlines(r) for r in sel):,} lines")
     print(f"{n} prompts, {tot/1e6:.1f}MB in total, median {sorted(m['bytes'] for m in man)[n//2]/1000:.0f}KB")
@@ -667,11 +690,13 @@ def cmd_build(idx, args):
             body = "\n".join(numbered(idx, r, a, bb) for r, a, bb in rngs)
             rec = {
                 "bundle_id": bid,
+                "src_prompt": f.stem + ".md",
                 "src_file": d.get("file"),
                 "hypothesis": b.get("hypothesis", ""),
                 "suspect_class": b.get("suspect_class") or [],
                 "anchor": b.get("anchor"),
                 "confidence": b.get("confidence"),
+                "priority": b.get("priority") or {},
                 "ranges": [
                     {"file": r, "line": [a, bb], "why": why} for r, a, bb, why in rngs4
                 ],
@@ -705,12 +730,15 @@ def cmd_build(idx, args):
     (out / "bundles.jsonl").write_text(
         "".join(json.dumps(b, ensure_ascii=False) + "\n" for b in bundles)
     )
+    ranked = priority.write_rank(out / "priority.jsonl", bundles, idx.surface)
     if bundles:
         ln = sorted(b["lines"] for b in bundles)
         by = collections.Counter(b["src_file"] for b in bundles)
         print(f"{len(bundles)} bundles, {len(by)} files -> {len(bundles)/len(by):.1f} per file on average")
         print(f"  lines  median {ln[len(ln)//2]}  min {ln[0]}  max {ln[-1]}")
         print(f"  ranges snapped to a boundary {snapped}, overlapping ranges merged {merged}")
+        print(f"  priority order {', '.join(r['bundle_id'] for r in ranked[:8])}"
+              + (" ..." if len(ranked) > 8 else ""))
     src = provenance.read(args.triage)
     label = args.label
     if src and src.get("label") != "production" and label == "production":
@@ -749,7 +777,7 @@ def cmd_stats(idx, args):
     print(f"  ranges per bundle  mean {sum(nr)/len(nr):.1f}")
     print(f"  suspect class  {dict(cls.most_common())}")
     print(f"  confidence     {dict(conf.most_common())}")
-    print(f"  **xhigh calls = {n} bundles x 5 agents = {n*5}**")
+    print(f"  **xhigh calls = {n} bundles x 3 agents = {n*3}**")
     for rel, c in sorted(per, key=lambda x: -x[1])[:8]:
         print(f"    {c:3d}  {rel}")
 
@@ -806,6 +834,18 @@ def cmd_reuse(idx, args):
         for p in pathlib.Path(args.exclude_dir).glob("*.json"):
             bad.add(p.stem)
     ob = _builder_of(src)
+    old_stamp = provenance.read(od) or {}
+    new_stamp = provenance.read(pd) or {}
+
+    def usage(stamp, prompt):
+        return (stamp.get("template_usage") or {}).get(prompt) or {
+            "template_version": stamp.get("template_version"),
+            "template_hash": stamp.get("template_hash"),
+            "agents_hash": stamp.get("template_agents_hash"),
+            "slot_ids": stamp.get("template_slot_ids") or {},
+            "fragment_ids": (stamp.get("template_fragments") or {}).get(prompt, []),
+        }
+
     rows, n_copy, n_run, n_diff = [], 0, 0, 0
     for p in sorted(pd.glob("*.md")):
         name = p.stem
@@ -821,7 +861,9 @@ def cmd_reuse(idx, args):
             n_run += 1
             continue
         s_old, s_new = _sha(oldp), _sha(p)
-        if s_old != s_new:
+        u_old, u_new = usage(old_stamp, p.name), usage(new_stamp, p.name)
+        if (s_old != s_new or not u_old.get("agents_hash")
+                or u_old.get("agents_hash") != u_new.get("agents_hash")):
             n_diff += 1
             continue
         if not n_out.is_file():
@@ -831,13 +873,16 @@ def cmd_reuse(idx, args):
                      "prompts_dir": str(pd),
                      "sha256_old": s_old, "sha256_new": s_new,
                      "source_dir": str(src), "old_builder": ob,
+                     "template_used": u_old,
+                     "template_current": u_new,
                      "at": _now(),
-                     "why": "the prompt bytes are the same - this is the output of the same "
-                            "input, so it is not run again. The old builder is kept on this "
-                            "row: provenance is **per file**."})
+                     "why": "the prompt body bytes and assembled AGENTS.md hash are the same, "
+                            "so the output is reused. "
+                            "The template actually used and the current round template are both "
+                            "recorded here; the old builder is kept because provenance is per file."})
     if rows:
         _reuse_log(dst, rows, "stage 1")
-    print(f"reused {n_copy} · to run again {n_run} · prompt changed {n_diff}")
+    print(f"reused {n_copy} · to run again {n_run} · prompt or AGENTS changed {n_diff}")
     return 0
 
 
@@ -885,6 +930,8 @@ def main():
     p = sub.add_parser("triage-prompts")
     p.add_argument("out")
     _add_sel(p)
+    p.add_argument("--template-dir", default="",
+                   help="the frozen round template (default: S1_TEMPLATE_DIR)")
     p.add_argument("--label", default="experiment", choices=["experiment", "production"],
                    help="the default is experiment. A real run has to be stated (provenance.py)")
     p = sub.add_parser("build")

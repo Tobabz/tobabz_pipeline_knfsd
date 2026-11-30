@@ -1,0 +1,39 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["edits"],
+  "properties": {
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "op", "slot", "scope", "target_id", "text", "evidence_ids",
+          "suspect_class"
+        ],
+        "properties": {
+          "op": {"type": "string", "enum": ["add", "revise", "retire"]},
+          "slot": {
+            "type": "string",
+            "enum": ["relations", "example", "focus", "pitfalls"]
+          },
+          "scope": {"type": "string", "minLength": 1},
+          "target_id": {"type": ["string", "null"]},
+          "text": {"type": "string", "maxLength": 1200},
+          "evidence_ids": {
+            "type": "array", "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "suspect_class": {
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": ["memory", "lifetime", "concurrency"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

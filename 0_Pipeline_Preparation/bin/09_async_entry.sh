@@ -17,7 +17,7 @@ import sys
 
 OUTF = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
 PREP = pathlib.Path.cwd()
-SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.3.1")
+SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 QL = PREP / "work/ql/out"
 scope = json.loads((PREP / "scope.json").read_text())
 
@@ -104,15 +104,14 @@ for fn in sorted(reg):
                 "as": sorted(reg[fn]["as"])}
 
 out = {
-    "_why": "functions a harness **cannot drive**. When S3 cannot reach one, it records"
+    "_why": "functions a harness **cannot drive**. When S3 cannot reach one, it records "
             "blocked (the lab lacks something) rather than regenerate (the agent's fault) - "
             "no LLM call is spent on what cannot be fixed.",
     "_premise": "Registration alone decides nothing - the E3 measurement does. "
-                "rpc_call_prepare always runs before the transfer (sched.c:811-813), and "
-                "rpc_call_done and rpc_release run on an error exit too (:838-855,891-894). "
-                "The server-side callbacks are soft RPC (nfs4callback.c:1890-1891, "
-                "fs/lockd/host.c:496-501), so they run after the timeout even with no listener. "
-                ".",
+                "rpc_call_prepare always runs before the transfer (sched.c:813), and "
+                "rpc_call_done and rpc_release run on an error exit too (:846-848,893-894). "
+                "The server-side callbacks are soft RPC (nfs4callback.c:1894-1896, "
+                "fs/lockd/host.c:496-501), so they run after the timeout even with no listener.",
     "criterion": "All three: (1) registered as .rpc_release/.rpc_call_done/"
                  ".rpc_call_prepare of an rpc_call_ops, (2) CodeQL q_direct finds no direct "
                  "call, (3) E3 never observed it run.",

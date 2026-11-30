@@ -84,7 +84,7 @@ FUNC = re.compile(r"^function\s+(\S+)\s+called\s+(\d+)\s+returned\s+\d+%?\s+bloc
 BR = re.compile(r"^branch\s+\d+\s+(taken\s+(\d+)%|never executed)")
 nfn = nfile = nosrc = 0
 
-TREE = (os.environ.get("KSRC_NAME") or "linux-7.3.1") + "/"
+TREE = (os.environ.get("KSRC_NAME") or "linux-7.4-rc4") + "/"
 
 
 def srcrel(p):

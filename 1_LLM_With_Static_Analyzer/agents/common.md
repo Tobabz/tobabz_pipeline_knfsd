@@ -7,7 +7,7 @@ Only the lens — what to look at — lives in the class file. Every other rule 
 
 This is authorized defensive security analysis, run by the owner of the system under test.
 
-The target is the in-kernel NFS server (knfsd) of Linux 7.3.1 stable, running in an isolated
+The target is the in-kernel NFS server (knfsd) of Linux 7.4-rc4, running in an isolated
 lab VM on the operator's own machine. No third-party or production system is involved.
 
 The purpose is to find defects so they can be fixed and reported upstream. What you produce
