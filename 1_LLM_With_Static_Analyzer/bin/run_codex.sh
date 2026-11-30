@@ -96,7 +96,7 @@ one() {
     if [ -s "$out" ]; then
       [ "$t" -gt 1 ] && echo "  ok   $base (${t} tries)" || echo "  ok   $base"
       if ! python3 "$ROOT_BIN/llm_gate.py" note ok --at "$odir" \
-             --stage "$STAGE" --id "$base" >/dev/null; then
+             --stage "s1_$agent" --id "$base" >/dev/null; then
         _gh="$(python3 "$ROOT_BIN/llm_gate.py" path --at "$odir")"
         echo "the round's LLM gate closed (limit) - $_gh" > "$odir/.stop"
         cp -f "$_gh" "$odir/HALT.json" 2>/dev/null || true
