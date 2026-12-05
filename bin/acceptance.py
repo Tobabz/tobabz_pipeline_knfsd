@@ -206,7 +206,7 @@ def sig_of(r):
     head = str(r.get("head") or "")
     if k == "assert":
         return "ASSERT:" + _norm_pred(r.get("predicate") or head)
-    if k in ("probe", "inject", "log"):
+    if k in ("probe", "log"):
         where = (r.get("attach")
                  or ("step%s" % r.get("step") if r.get("step") is not None
                      else ""))
@@ -765,7 +765,7 @@ def confirm_queue(rows, clusters=None):
                 and not (r.get("control_ran") or 0)):
             return "a declared control came in but has not been run yet"
         if r.get("declared_now") and r.get("control_kind") != "declared":
-            return "a declared control came into the reproduction material (that run went with the control before the mutation)"
+            return "a declared control came into the exact-seed reproduction material"
         if str(r.get("confirm") or "").startswith("pending"):
             return "it is a record that cannot be counted under the present rules (" + str(r["confirm"]) + ")"
         return ""

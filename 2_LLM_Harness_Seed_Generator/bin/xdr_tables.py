@@ -306,7 +306,7 @@ def _validate(tab):
                 if isinstance(f.get(k), str):
                     unresolved.append(f"struct {n}.{f['name']}.{k}={f[k]}")
     if unresolved:
-        print(f"  !! {len(unresolved)} sizes did not resolve to a constant (it only affects verification and mutation): "
+        print(f"  !! {len(unresolved)} sizes did not resolve to a constant (it only affects verification and encoding): "
               + ", ".join(unresolved[:5]), file=sys.stderr)
 
 

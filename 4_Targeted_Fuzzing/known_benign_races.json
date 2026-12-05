@@ -1,0 +1,60 @@
+{
+  "races": [
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "call_start+0xd3 / call_start+0xd3",
+      "source": "net/sunrpc/clnt.c:1842",
+      "reason": "counts[idx]++ is a statistics counter update"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "svc_process_common+0x7a3 / svc_process_common+0x7a3",
+      "source": "net/sunrpc/svc.c:1573",
+      "reason": "sv_stats->rpccnt++ is a statistics counter update"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "svc_recv+0xdab / svc_recv+0xdab",
+      "source": "net/sunrpc/svc_xprt.c:893",
+      "reason": "sv_stats->netcnt++ is a statistics counter update"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "svc_delete_xprt+0x390 / svc_recv+0x870",
+      "source": "net/sunrpc/svc_xprt.c:1168",
+      "reason": "connection count used for the temp-socket limit, not memory safety"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "call_start+0x114 / call_start+0x114",
+      "source": "net/sunrpc/clnt.c:1843",
+      "reason": "cl_stats->rpccnt++ is a statistics counter update"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "call_refresh+0x67 / call_refresh+0x67",
+      "source": "net/sunrpc/clnt.c:1920",
+      "reason": "cl_stats->rpcauthrefresh++ is a statistics counter update"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "xprt_complete_rqst+0x57 / xprt_transmit+0x31e",
+      "source": "net/sunrpc/xprt.c:1228 / net/sunrpc/xprt.c:1675",
+      "reason": "xprt->stat fields are transport statistics counters"
+    },
+    {
+      "kernel": "7.4-rc4-kcsan",
+      "build": "sha256:6767763b5c8aadd293acca6665fc91a05c683e00649c3fd92aa243b178c04849",
+      "site": "client_info_show+0x371 / nfsd4_mark_cb_down+0x72",
+      "source": "fs/nfsd/nfs4state.c:3271 / fs/nfsd/nfs4callback.c:1295",
+      "reason": "cl_cb_state is display-only callback state"
+    }
+  ]
+}

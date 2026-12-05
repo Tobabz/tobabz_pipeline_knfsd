@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import resource
+import errno
 import socket
 import struct
 import sys
@@ -23,9 +24,28 @@ import rpclib
 import seed as SD
 import xdr
 
+
+def peer_closed_error(exc):
+    return (isinstance(exc, OSError)
+            and exc.errno in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN))
+
 LAB = LABJSON.flat()
 
 PROGNUM = {"mount": 100005, "nlm": 100021, "nfs": 100003, "nfsacl": 100227}
+
+
+def trace_mark(text):
+    target = os.environ.get("S3_TRACE_MARKER") or ""
+    if not target:
+        return
+    try:
+        host, port = target.rsplit(":", 1)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(1.0)
+            s.sendto(text.encode("utf-8")[:500], (host, int(port)))
+            s.recvfrom(16)
+    except (OSError, ValueError):
+        pass
 
 
 def now():
@@ -1251,8 +1271,21 @@ def send_one(T, R, lab, conns, idents, slots, fh, h, sd_step, blk, k, it, rec,
             slot_done(sid, slot[0], consumed)
 
 
+def _reply_key(value):
+    value = str(value or "").upper().replace("RPC_", "")
+    return value.split(":", 1)[-1]
+
+
+def _reply_matches(want, seen):
+    if want in (None, ""):
+        return True
+    if seen is None and _reply_key(want) in ("ACCEPT_SUCCESS", "SUCCESS"):
+        return True
+    return _reply_key(want) == _reply_key(seen)
+
+
 def summarise(h, obs, blk, rec, log, overlap=None, block_iter=None):
-    want = h.get("expect")
+    want = h.get("expect_reply")
     sts = [o.get("rpc") or o.get("status") for o in obs]
     uniq = sorted({s for s in sts if s is not None}, key=str)
     sts_eff = [(want if (o.get("tolerated") and not o.get("ops_expect_missed")
@@ -1262,14 +1295,14 @@ def summarise(h, obs, blk, rec, log, overlap=None, block_iter=None):
         _ign = {"dropped"} if h.get("auth") in ("tls", "gss_init") else set()
         ok = not any(o.get("rpc") for o in obs if o.get("rpc") not in _ign)
     elif len(obs) > 1 or overlap:
-        ok = want in sts_eff
+        ok = any(_reply_matches(want, s) for s in sts_eff)
     else:
-        ok = sts_eff[:1] == [want] and not obs[0].get("rpc")
+        ok = bool(sts_eff[:1]) and _reply_matches(want, sts_eff[0])
     ok = ok and all(o.get("ops_match", True) for o in obs)
-    anomalies = [s for s in uniq if want not in (None, "") and s != want]
+    anomalies = [s for s in uniq if not _reply_matches(want, s)]
     entry = {"i": obs[0]["i"], "prog": obs[0]["prog"], "proc": obs[0]["proc"],
-             "as": obs[0]["as"], "conn": obs[0]["conn"], "expect": want,
-             "repeat": len(obs), "n_match": sum(1 for s in sts if s == want),
+             "as": obs[0]["as"], "conn": obs[0]["conn"], "expect_reply": want,
+             "repeat": len(obs), "n_match": sum(1 for s in sts if _reply_matches(want, s)),
              "statuses": sts, "distinct": uniq,
              "anomalies": anomalies, "match": ok, "obs": obs}
     if overlap:
@@ -1355,6 +1388,10 @@ def group(T, R, lab, conns, idents, slots, fh, hs, ss, unit, rec, log,
         t.join(timeout=60 + 5 * n)
     if errs:
         k, e = next(iter(errs.items()))
+        if peer_closed_error(e):
+            raise Fail("peer_closed",
+                       f"steps[{k}]: the RPC peer closed the transport ({e}). "
+                       "This is a protocol/connection outcome, not a runner crash")
         raise e if isinstance(e, Fail) else Fail("runner_error",
                                                  f"steps[{k}]: {e}")
     for k in unit:
@@ -1456,15 +1493,20 @@ def run(harness, sd, T, R, lab, log):
                 if _gap and not _first[0]:
                     time.sleep(_gap)
                 _first[0] = False
-                if len(unit) == 1:
-                    k = unit[0]
-                    one(T, R, lab, conns, idents, slots, fh, hs_all[k], ss_all[k],
-                        blkmap.get(k, blk), idxmap.get(k, k), rec, log,
-                        fh_dir=fh_dir, block_iter=bi)
-                else:
-                    group(T, R, lab, conns, idents, slots, fh, hs_all, ss_all,
-                          unit, rec, log, blkmap=blkmap, idxmap=idxmap,
-                          fh_dir=fh_dir, block_iter=bi)
+                tag = ",".join(str(idxmap.get(k, k)) for k in unit)
+                trace_mark(f"S3 {harness['cand_id']} STEP_START {blk}:{tag}")
+                try:
+                    if len(unit) == 1:
+                        k = unit[0]
+                        one(T, R, lab, conns, idents, slots, fh, hs_all[k], ss_all[k],
+                            blkmap.get(k, blk), idxmap.get(k, k), rec, log,
+                            fh_dir=fh_dir, block_iter=bi)
+                    else:
+                        group(T, R, lab, conns, idents, slots, fh, hs_all, ss_all,
+                              unit, rec, log, blkmap=blkmap, idxmap=idxmap,
+                              fh_dir=fh_dir, block_iter=bi)
+                finally:
+                    trace_mark(f"S3 {harness['cand_id']} STEP_END {blk}:{tag}")
 
             for seg_units, times, key in segs:
                 if key is None or times <= 1:
@@ -1482,8 +1524,17 @@ def run(harness, sd, T, R, lab, log):
         rec["run"] = e.kind
         rec["why"] = str(e)
         log(f"  !! {e.kind}: {e}")
-    except (xdr.XdrError, SD.Bad, KeyError, ValueError, struct.error,
-            OSError) as e:
+    except OSError as e:
+        if peer_closed_error(e):
+            rec["run"] = "peer_closed"
+            rec["why"] = (f"the RPC peer closed the transport ({e}). "
+                          "This is a protocol/connection outcome, not a runner crash")
+            log(f"  !! peer_closed: {rec['why']}")
+        else:
+            rec["run"] = "setup_failed"
+            rec["why"] = f"{type(e).__name__}: {e}"
+            log(f"  !! setup_failed: {type(e).__name__}: {e}")
+    except (xdr.XdrError, SD.Bad, KeyError, ValueError, struct.error) as e:
         rec["run"] = "setup_failed"
         rec["why"] = f"{type(e).__name__}: {e}"
         log(f"  !! setup_failed: {type(e).__name__}: {e}")
@@ -1494,7 +1545,7 @@ def run(harness, sd, T, R, lab, log):
         grace = [(s["i"], st) for s in rec["steps"]
                  for st in s["distinct"]
                  if isinstance(st, str) and "GRACE" in st
-                 and "GRACE" not in str(s.get("expect") or "")]
+                 and "GRACE" not in str(s.get("expect_reply") or "")]
         if grace:
             rec["run"] = "precondition_failed"
             rec["why"] = (f"it is inside grace - steps{[i for i, _ in grace]} got "
@@ -1513,7 +1564,7 @@ def run(harness, sd, T, R, lab, log):
         rec["drove_path"] = not miss
         rec["first_mismatch"] = (miss[0]["i"] if miss else None)
         rec["oracle_observed"] = [
-            {"i": s["i"], "proc": s.get("proc"), "expect": s.get("expect"),
+            {"i": s["i"], "proc": s.get("proc"), "expect_reply": s.get("expect_reply"),
              "distinct": s.get("distinct"), "statuses": s.get("statuses"),
              "matched_expect": s.get("match")}
             for s in steps if s["i"] in ora]

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 import json
+import importlib.util
 import os
 import pathlib
 import re
 import sys
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import provenance as PROV
+_pspec = importlib.util.spec_from_file_location(
+    "_s2_build_provenance", pathlib.Path(__file__).resolve().parent / "provenance.py")
+PROV = importlib.util.module_from_spec(_pspec)
+_pspec.loader.exec_module(PROV)
 import assert_oracle as ASSERT
-import inject_oracle as INJECT
 import probe_oracle as PROBE
 import log_oracle as LOGO
 import no_oracle as NOOR
@@ -106,6 +110,292 @@ def reach_targets(h, byfn, rows, undriv=None):
             out.append(mk({"fn": fn, "file": f, "why": "trigger_path"}))
         seen.add(fn)
     return out
+
+
+def _subsequence(need, got):
+    it = iter(got)
+    return all(any(x == y for y in it) for x in need)
+
+
+def _order_value(spec, concurrent):
+    if concurrent:
+        if not isinstance(spec, dict):
+            raise S.Bad("a concurrency card needs expected_order.path_a and path_b")
+        if spec.get("path"):
+            raise S.Bad("a concurrency card must leave expected_order.path empty")
+        return {"path_a": list(spec.get("path_a") or []),
+                "path_b": list(spec.get("path_b") or [])}
+    if isinstance(spec, list):
+        return list(spec)
+    if not isinstance(spec, dict):
+        raise S.Bad("expected_order is not an object")
+    if spec.get("path_a") or spec.get("path_b"):
+        raise S.Bad("a non-concurrency card must leave expected_order.path_a/path_b empty")
+    return list(spec.get("path") or [])
+
+
+def checked_order(rec, generated, approved=None):
+    card = rec.get("card") or {}
+    hyp = rec.get("hypothesis") or {}
+    trigger = dict(card.get("trigger_point") or hyp.get("trigger_point") or {})
+    loc = card.get("location") or hyp.get("location") or {}
+    if not trigger:
+        trigger = {"file": loc.get("file"), "line": loc.get("line"),
+                   "condition": hyp.get("missing_check") or "legacy candidate",
+                   "quote": "legacy candidate"}
+    trigger["function"] = loc.get("function")
+    if generated.get("trigger_point") != trigger:
+        raise S.Bad("trigger_point differs from the immutable S1 card")
+
+    conc = card.get("concurrency")
+    want = _order_value(generated.get("expected_order"), bool(conc))
+    if approved is not None:
+        approved = _order_value(approved, bool(conc))
+        if want != approved:
+            raise S.Bad("expected_order differs from the machine-validated S3 judge correction")
+        return trigger, want
+    card_path = list((card.get("entry") or {}).get("call_path") or chain_funcs(hyp))
+    if conc:
+        for key in ("path_a", "path_b"):
+            got = list(want.get(key) or [])
+            base = list(conc.get(key) or [])
+            if not got or not _subsequence(base, got):
+                raise S.Bad(f"expected_order.{key} removes or reorders the immutable S1 path")
+    else:
+        if not want:
+            raise S.Bad("expected_order is empty")
+        if card_path and not _subsequence(card_path, want):
+            raise S.Bad("expected_order removes or reorders the immutable S1 entry.call_path")
+    return trigger, want
+
+
+def _field_path_matches(path, field):
+    path, field = str(path or ""), str(field or "")
+    return path == field or path.endswith("." + field) or field.endswith("." + path)
+
+
+def _norm_gate_field(field):
+    field = str(field or "").strip().lower().replace("-", "_")
+    return field[2:] if field.startswith("a.") else field
+
+
+def _header_language_missing(field):
+    field = _norm_gate_field(field)
+    if "record_marker" in field or "fragment_length" in field:
+        return "RPC record-marker/fragment length"
+    if "header_length" in field:
+        return "RPC header length"
+    if "credential" in field and (field.endswith("length") or "body_length" in field):
+        return "RPC credential length"
+    if field.endswith("verifier.body") or field.endswith("verifier.body_length"):
+        return "RPC verifier body/length"
+    if field in ("rpc.gss.version", "rpc.gss.sequence"):
+        return "RPCSEC_GSS version/sequence"
+    if field.startswith("rpcsec_gss.") or field.startswith("rpc.gss."):
+        return "RPCSEC_GSS header field"
+    return ""
+
+
+def _proc_matches(want, got):
+    want = str(want or "").strip().upper()
+    got = str(got or "").strip().upper()
+    return want == got or got.endswith("_" + want) or want.endswith("_" + got)
+
+
+def _auth_value(step):
+    auth = str(step.get("auth") or "sys").strip().lower()
+    return {"sys": "AUTH_SYS", "null": "AUTH_NULL",
+            "gss_init": "RPC_AUTH_GSS", "tls": "AUTH_TLS"}.get(auth, auth.upper())
+
+
+def _sketch_mentions(actual, declared):
+    text = str(declared or "").upper().replace("-", "_")
+    if actual == "RPCV2":
+        return bool(re.search(r"(?:^|[^0-9])2(?:[^0-9]|$)", text)) or \
+            "RPCV2" in text or "RPC_VERSION" in text
+    aliases = {
+        "CALL": ("CALL",),
+        "AUTH_SYS": ("AUTH_SYS", "AUTH_UNIX"),
+        "AUTH_NULL": ("AUTH_NULL",),
+        "RPC_AUTH_GSS": ("RPC_AUTH_GSS", "RPCSEC_GSS"),
+        "AUTH_TLS": ("AUTH_TLS",),
+    }
+    return any(token in text for token in aliases.get(str(actual), (str(actual),)))
+
+
+def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None):
+    sketch = {int(row["step"]): row for row in card.get("request_sketch") or []
+              if isinstance(row.get("step"), int)}
+    step_index = {int(row["step"]): i for i, row in enumerate(card.get("request_sketch") or [])
+                  if isinstance(row.get("step"), int)}
+    gates = list(card.get("path_gates") or [])
+    bindings = []
+    for no, gate in enumerate(gates, 1):
+        ctl = gate.get("controlled_by") or {}
+        step_no, field = ctl.get("step"), str(ctl.get("field") or "")
+        if step_no not in step_index:
+            raise S.Bad(f"path_gates[{no}] controls an unknown request_sketch step {step_no}")
+        i = step_index[step_no]
+        declared = {int(x) for x in generated_steps[i].get("passes") or []}
+        if no not in declared:
+            raise S.Bad(f"steps[{i}].passes omits path gate {no}")
+        sf = next((x for x in sketch[step_no].get("fields") or []
+                   if str(x.get("field") or "") == field), None)
+        if sf is None:
+            raise S.Bad(f"path_gates[{no}] controller {step_no}:{field!r} is not in the S1 sketch")
+        args = seed_steps[i].get("args") or {}
+        mappings = {int(x.get("gate")): str(x.get("field") or "")
+                    for x in generated_steps[i].get("gate_fields") or []
+                    if isinstance(x.get("gate"), int)}
+        wire_field = mappings.get(no) or field
+        controller = _norm_gate_field(field)
+        mapped = _norm_gate_field(wire_field)
+        missing = _header_language_missing(controller) or _header_language_missing(mapped)
+        status = "encoded"
+        action = generated_steps[i].get("action")
+        callback_record = {
+            "record.encoding": "well-formed RPC-over-TCP reply record",
+            "record.last_fragment": True,
+            "record.payload_length": "at least 24 bytes",
+        }
+        if action == "await_callback" and controller in callback_record:
+            got = callback_record[controller]
+            wire_field, status = f"@runner.{controller}", "runner-filled"
+        elif missing:
+            got = None
+            status = "harness language missing"
+        elif controller in ("rpc.message_type", "rpc.direction"):
+            got = "REPLY" if action == "await_callback" else "CALL"
+            wire_field, status = "@runner.rpc_message_type", "runner-filled"
+            if not _sketch_mentions(got, sf.get("value")):
+                raise S.Bad(f"path_gates[{no}] S1 sketch does not require RPC {got}")
+        elif controller in ("rpc.rpcvers", "rpc.version"):
+            got, wire_field, status = "RPCV2", "@runner.rpc_version", "runner-filled"
+            if not _sketch_mentions(got, sf.get("value")):
+                raise S.Bad(f"path_gates[{no}] S1 sketch does not require RPC version 2")
+        elif controller in ("rpc.program", "program") or mapped in ("prog", "rpc.program"):
+            got, wire_field, status = generated_steps[i].get("prog"), "@step.prog", "step-field"
+            if not got or not card_program_matches(sketch[step_no].get("program"),
+                                                   sketch[step_no].get("version"), got):
+                raise S.Bad(f"path_gates[{no}] step program {got!r} disagrees with the S1 sketch")
+        elif controller in ("rpc.program_version", "program_version"):
+            prog = str(generated_steps[i].get("prog") or "")
+            got = "4" if prog.startswith("nfs4") else "".join(c for c in prog if c.isdigit())
+            wire_field, status = "@step.prog", "step-field"
+            if not got or got != str(sketch[step_no].get("version") or "").split(".", 1)[0]:
+                raise S.Bad(f"path_gates[{no}] step program version {got!r} disagrees with the S1 sketch")
+        elif controller in ("rpc.procedure", "procedure") or mapped in ("proc", "rpc.procedure"):
+            got, wire_field, status = generated_steps[i].get("proc"), "@step.proc", "step-field"
+            if not got or not _proc_matches(sketch[step_no].get("procedure"), got):
+                raise S.Bad(f"path_gates[{no}] step procedure {got!r} disagrees with the S1 sketch")
+        elif ("credential" in controller and "flavor" in controller) or \
+                controller.endswith("auth_flavor"):
+            got, wire_field, status = _auth_value(generated_steps[i]), "@step.auth", "step-field"
+            if not _sketch_mentions(got, sf.get("value")):
+                raise S.Bad(f"path_gates[{no}] step credential {got!r} disagrees with the S1 sketch")
+        elif controller.endswith("verifier.flavor"):
+            got, wire_field, status = _auth_value(generated_steps[i]), "@step.auth", "step-field"
+            if not _sketch_mentions(got, sf.get("value")):
+                raise S.Bad(f"path_gates[{no}] step verifier {got!r} disagrees with the S1 sketch")
+        elif controller == "rpc.verifier":
+            got, wire_field, status = "AUTH_NULL verifier", "@runner.rpc_verifier", "runner-filled"
+            if "AUTH_NULL" not in str(sf.get("value") or "").upper():
+                raise S.Bad(f"path_gates[{no}] runner verifier disagrees with the S1 sketch")
+        elif controller in ("rpc.header", "rpc.call_header", "rpc_call_header"):
+            got, wire_field, status = "CALL header", "@runner.rpc_header", "runner-filled"
+        elif controller == "rpc.xid":
+            got, wire_field, status = "generated XID", "@runner.xid", "runner-filled"
+        elif mapped in ("gss_token", "overlap", "conn", "repeat") or \
+                mapped.endswith(".gss_token"):
+            step_field = "gss_token" if mapped.endswith(".gss_token") else mapped
+            got = generated_steps[i].get(step_field)
+            wire_field, status = f"@step.{step_field}", "step-field"
+            if step_field == "gss_token" and got == "" and \
+                    "empty" in str(sf.get("value") or "").lower():
+                got = "<empty>"
+            elif got in (None, ""):
+                got = None
+        elif mapped in ("auth", "@harness.auth") and (
+                controller.startswith(("rpc.", "rpcsec_gss.", "credential.",
+                                       "verifier.", "auth.")) or
+                controller in ("credential_and_verifier",)):
+            got, wire_field, status = _auth_value(generated_steps[i]), "@step.auth", "step-field"
+        elif wire_field in ("@harness.fh", "@harness.auth", "@harness.identity"):
+            got = wire_field
+        elif wire_field.startswith("@harness."):
+            raise S.Bad(f"steps[{i}] maps path gate {no} to unknown harness field {wire_field!r}")
+        else:
+            got = next((v for p, v in args.items() if _field_path_matches(p, wire_field)), None)
+        if got is None and not missing:
+            raise S.Bad(f"steps[{i}] does not encode path gate {no} controller field "
+                        f"{field!r} (mapped XDR path {wire_field!r})")
+        bindings.append({"gate": no, "step": step_no, "controller": field,
+                         "encoded_by": wire_field, "value": got, "status": status,
+                         **({"missing": missing} if missing else {})})
+    valid = set(range(1, len(gates) + 1))
+    extra = sorted({int(x) for step in generated_steps for x in step.get("passes") or []} - valid)
+    if extra:
+        raise S.Bad(f"steps.passes names unknown path gates {extra}")
+    for i, step in enumerate(generated_steps):
+        mapped = [int(x.get("gate")) for x in step.get("gate_fields") or []
+                  if isinstance(x.get("gate"), int)]
+        if len(mapped) != len(set(mapped)):
+            raise S.Bad(f"steps[{i}].gate_fields repeats a gate")
+        if set(mapped) - set(step.get("passes") or []):
+            raise S.Bad(f"steps[{i}].gate_fields maps a gate not listed in passes")
+    if bindings_out is not None:
+        bindings_out.extend(bindings)
+    return gates
+
+
+def normalize_program_alias(prog, step=None):
+    prog = str(prog or "").strip()
+    if prog.lower().replace("-", "_") in ("nfs_cb", "nfs4_cb"):
+        return "nfs4-cb"
+    if prog == "mount":
+        return "mount3"
+    if prog != "nfs4":
+        return prog
+    minor = 0
+    for row in (step or {}).get("args") or []:
+        if _norm_gate_field(row.get("path")) == "minorversion":
+            try:
+                minor = int(row.get("value"))
+            except (TypeError, ValueError):
+                minor = 0
+            break
+    return f"nfs4.{minor}" if minor in (0, 1, 2) else "nfs4.0"
+
+
+def unavailable_programs(generated):
+    return sorted({str(step.get("prog") or "").strip().lower()
+                   for block in ("steps", "teardown", "contend")
+                   for step in (generated.get(block) or [])
+                   if str(step.get("prog") or "").strip().lower() == "rpcbind"})
+
+
+def harness_language_gap(rec, generated, failure=""):
+    text = json.dumps({"card": rec.get("card"),
+                       "why": (generated.get("oracle") or {}).get("why"),
+                       "no_oracle": (generated.get("oracle") or {}).get("no_oracle_why"),
+                       "build_failure": failure},
+                      ensure_ascii=False).lower()
+    known = (
+        (("credential length", "cred length", "opaque_auth length", "uaddr_len"),
+         "RPC credential/envelope length cannot be selected independently"),
+        (("record marker", "fragment length"),
+         "RPC record-marker and fragment length cannot be selected independently"),
+        (("raw rpc", "raw envelope", "whole rpc"),
+         "raw RPC envelope bytes cannot be supplied by the harness language"),
+    )
+    for needles, why in known:
+        if any(n in text for n in needles):
+            return why
+    if any(n in text for n in ("cannot express", "not expressible", "harness language",
+                               "cannot encode")):
+        why = str((generated.get("oracle") or {}).get("why") or "").strip()
+        return why[:400] or "the requested wire shape is not expressible by the harness language"
+    return ""
 
 
 def coerce(T, prog, proc, path, raw):
@@ -297,9 +587,6 @@ def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
                 continue
             if r not in S.SEED_FILLS:
                 continue
-            if key in (mut or ()):
-                raise S.Bad(f"{where}: the field {key!r} a mutation axis points at is not in the "
-                            f"seed - the place to shake has to be written by the seed")
             if r == "identity_slot":
                 if not slots:
                     nm = str(ident or "owner")
@@ -481,12 +768,12 @@ def check_contention(rec, g):
     raise S.Bad(
         f"{why} - but **there is nothing at all to overlap**: contend is empty, "
         f"repeat_blocks is empty, and no step has an overlap. Then the steps run "
-        f"one after another and no race window opens. Write one of these: "
+        f"one after another and no race is exercised. Write one of these: "
         f"(1) `contend` - the step to send as what it overlaps with, its `at` (which steps entry "
         f"it overlaps) and a conn **different** from that step's, (2) `repeat_blocks` - from the step that "
         f"builds the state through the race as one block, 2-256 times, (3) the "
-        f"same `overlap` name on the two steps to overlap. If you judge it is not a race candidate, write "
-        f"that reason in `mutation.why` and read the premise again")
+        f"same `overlap` name on the two steps to overlap. These describe the actual remote request "
+        f"sequence; do not add sleeps or fault injection to manufacture an overlap.")
 
 
 def check_oracle_steps(g, trig):
@@ -502,142 +789,6 @@ def check_oracle_steps(g, trig):
         if x not in out:
             out.append(x)
     return sorted(out)
-
-
-def check_mutation(g, T, R, trig, fixes=None):
-    m = g.get("mutation") or {}
-    axes = m.get("axes") or []
-    if not axes:
-        raise S.Bad("mutation.axes is empty - S4 does not know what to shake")
-    if len(axes) > 12:
-        raise S.Bad(f"mutation.axes has {len(axes)} - this is not the place to write them all out (at most 12)")
-    slots = set(g.get("slots") or [])
-    tds = g.get("teardown") or []
-    out = []
-    for k, ax in enumerate(axes):
-        kind, blk = ax.get("kind"), (ax.get("block") or "steps")
-        vs = ax.get("values") or []
-        if not (ax.get("why") or "").strip():
-            raise S.Bad(f"mutation.axes[{k}]: why is empty")
-        if not vs:
-            raise S.Bad(f"mutation.axes[{k}]: values is empty")
-
-        if kind == "slot":
-            if ax.get("slot") not in slots:
-                raise S.Bad(f"mutation.axes[{k}]: the slot {ax.get('slot')!r} was not declared")
-            for v in vs:
-                try:
-                    bytes.fromhex(v)
-                except Exception:
-                    _v = str(v)
-                    _hex = all(c in "0123456789abcdefABCDEF" for c in _v)
-                    if _hex and len(_v) % 2:
-                        raise S.Bad(
-                            f"mutation.axes[{k}]: the **length of the slot value is odd** "
-                            f"({len(_v)} characters, head {_v[:24]!r}). Two hex characters are one "
-                            f"byte, so it has to be even - decide the byte count and write "
-                            f"twice that many (1,024 bytes = 2,048 characters)")
-                    raise S.Bad(
-                        f"mutation.axes[{k}]: the slot value is not hex "
-                        f"({len(_v)} characters, head {_v[:40]!r})")
-            out.append({"kind": "slot", "slot": ax["slot"], "values": list(vs),
-                        "why": ax["why"]})
-            continue
-
-        n = len(trig) if blk == "steps" else len(tds)
-        i = ax.get("step")
-        if not isinstance(i, int) or not (0 <= i < n):
-            raise S.Bad(f"mutation.axes[{k}]: step {i} is not in {blk} ({n} steps)")
-
-        if kind == "repeat":
-            if blk != "steps":
-                raise S.Bad(f"mutation.axes[{k}]: teardown is not repeated")
-            iv = []
-            for v in vs:
-                try:
-                    x = int(v)
-                except Exception:
-                    raise S.Bad(f"mutation.axes[{k}]: the repeat value {v!r} is not an integer")
-                if x < 1:
-                    raise S.Bad(f"mutation.axes[{k}]: the repeat value {x} has to be 1 or more")
-                iv.append(x)
-            out.append({"kind": "repeat", "block": "steps", "step": i,
-                        "values": iv, "why": ax["why"]})
-            continue
-
-        if kind == "field":
-            t = (trig[i] if blk == "steps" else tds[i])
-            _shifted = int((g.get("_ops_inserted") or {}).get(f"{blk}:{i}") or 0)
-            prog, proc = t.get("prog"), t.get("proc")
-            _src = (g.get("steps") or []) if blk == "steps" else tds
-            gs = _src[i] if i < len(_src) else None
-            if gs and gs.get("ops"):
-                flat = {it.get("path"): it.get("value")
-                        for it in (gs.get("args") or [])}
-                paths = S.op_seed_paths(T, R, gs["ops"], flat)
-            else:
-                paths = seed_filled(T, R, prog, proc)
-            p = ax.get("path")
-            if p not in paths and str(p).startswith("ops[") and gs and gs.get("ops"):
-                _nm = str(p).split("]", 1)[0][len("ops["):]
-                if not _nm.lstrip("-").isdigit():
-                    _hit = [_j for _j, _o in enumerate(gs["ops"])
-                            if str(_o.get("op")) == _nm]
-                    if len(_hit) == 1:
-                        _p2 = f"ops[{_hit[0]}]" + str(p).split("]", 1)[1]
-                        if _p2 in paths:
-                            if fixes is not None:
-                                fixes.append(f"mutation.axes[{k}]: read {p!r}, written as an "
-                                             f"op name, as {_p2!r}")
-                            p = ax["path"] = _p2
-            if p not in paths and _shifted and str(p).startswith("ops["):
-                _j = str(p).split("]", 1)[0][len("ops["):]
-                if _j.isdigit():
-                    _p2 = f"ops[{int(_j) - _shifted}]" + str(p).split("]", 1)[1]
-                    if _p2 in paths:
-                        if fixes is not None:
-                            fixes.append(
-                                f"mutation.axes[{k}]: put {p!r} back to {_p2!r} - "
-                                f"the number in the generated output counted the {_shifted} ops "
-                                f"that had already been inserted")
-                        p = ax["path"] = _p2
-            if p not in paths and gs and gs.get("ops"):
-                _flat = {it.get("path"): it.get("value")
-                         for it in (gs.get("args") or [])}
-                _all = S.op_specs(T, gs["ops"], _flat)
-                if p in _all and all(S.is_predict(v) for v in vs):
-                    out.append({"kind": "field", "block": blk, "step": i,
-                                "path": p, "values": [str(v).strip() for v in vs],
-                                "why": ax["why"]})
-                    if fixes is not None:
-                        fixes.append(f"mutation.axes[{k}]: {p!r} is a server_state "
-                                     f"field and its values are all predict - taking it in that form")
-                    continue
-            if p not in paths:
-                if p in HEAD_PATHS:
-                    if fixes is not None:
-                        fixes.append(f"mutation.axes[{k}]: it pointed at the COMPOUND head field {p!r}, "
-                                     f"so that axis was dropped - minorversion is set by prog "
-                                     f"and the server does not look at tag")
-                    continue
-                if fixes is not None:
-                    fixes.append(f"mutation.axes[{k}]: it pointed at {p!r}, which is not a seed field "
-                                 f"of {prog}:{proc}, so that axis was dropped (a field taken from the "
-                                 f"response can only be shaken with a predict value)")
-                continue
-            spec = paths[p][0]
-            out.append({"kind": "field", "block": blk, "step": i, "path": p,
-                        "values": [coerce_spec(T, prog, proc, p, spec, v)
-                                   for v in vs],
-                        "why": ax["why"]})
-            continue
-
-        raise S.Bad(f"mutation.axes[{k}]: unknown kind {kind!r}")
-    if not out:
-        raise S.Bad("not one axis that can be sent is left in mutation.axes - "
-                    "a field to shake has to be a seed field of that step (a COMPOUND head field or "
-                    "a field taken from the response cannot be shaken)")
-    return {"why": m.get("why") or "", "axes": out}
 
 
 def _ctl_norm(c):
@@ -688,24 +839,8 @@ def _op_names(harness, o, step_key, fixes, what):
     return n
 
 
-def inject_oracle_of(rec, g, sanitizer_fn):
-    o = g.get("oracle") or {}
-    inj = {k: (o.get("inject") or {}).get(k)
-           for k in ("target", "nth", "error", "step")}
-    inj.update({"kind": "inject", "spec": o.get("spec"), "why": o.get("why"),
-                "control": _ctl_norm(o.get("control"))})
-    return sanitizer_fn(rec, g) + [inj]
-
-
 def pick_oracle(rec, g):
     _k = ((g.get("oracle") or {}).get("kind") or "").strip().lower()
-    if _k == "inject":
-        _g2 = json.loads(json.dumps(g))
-        if (((_g2.get("oracle") or {}).get("sanitizer") or "none").lower()
-                in ("none", "")):
-            _g2["oracle"]["sanitizer"] = "KASAN"
-        return inject_oracle_of(rec, _g2, lambda r, gg: pick_oracle(r, dict(
-            gg, oracle=dict(gg["oracle"], kind="sanitizer"))))
     if _k == "assert":
         return assert_oracle_of(g)
     if _k == "probe":
@@ -759,12 +894,38 @@ def wrap_op(prog, proc, entry):
     if entry.get("ops"):
         return False
     entry["ops"] = [{"op": str(proc).upper(),
-                     **({"expect": entry["expect"]} if entry.get("expect")
+                     **({"expect": entry["expect_reply"]} if entry.get("expect_reply")
                         else {})}]
     for it in entry.get("args") or []:
         if not str(it.get("path") or "").startswith("ops["):
             it["path"] = "ops[0]." + str(it.get("path") or "")
     return True
+
+
+def card_program_matches(program, version, generated):
+    want = re.sub(r"[^A-Z0-9.]", "", str(program or "").upper())
+    ver = re.sub(r"[^0-9.]", "", str(version or "").upper())
+    got = re.sub(r"[^A-Z0-9.]", "", str(generated or "").upper())
+    if want in ("NFSCB", "NFS4CB") and got == "NFS4CB":
+        return True
+    if want == got:
+        return True
+    if want.endswith("V" + ver) and ver:
+        want = want[:-(len(ver) + 1)]
+    return bool(ver and got in {want + ver, want + "V" + ver}) or \
+        bool(want == "NFS" and ver == "4" and got.startswith("NFS4"))
+
+
+def callback_reply_action_matches(sketch, action, generated_program):
+    if action != "await_callback" or not card_program_matches(
+            sketch.get("program"), sketch.get("version"), generated_program):
+        return False
+    request = str(sketch.get("request") or "").upper()
+    fields = sketch.get("fields") or []
+    return ("REPLY" in request or any(
+        str(row.get("field") or "").lower() in ("calldir", "rpc.direction", "rpc.message_type")
+        and "REPLY" in str(row.get("value") or "").upper()
+        for row in fields))
 
 
 FH_OPS = ("OP_PUTFH", "OP_PUTROOTFH", "OP_PUTPUBFH", "OP_RESTOREFH")
@@ -790,10 +951,6 @@ def insert_op(gs, at, op, extra, g, blk, i):
                   for it in (gs.get("args") or [])] + \
                  [{"path": f"ops[{at}].{k}", "value": v}
                   for k, v in (extra or {}).items()]
-    for ax in ((g.get("mutation") or {}).get("axes") or []):
-        if ax.get("kind") == "field" and ax.get("step") == i and \
-                (ax.get("block") or "steps") == blk:
-            ax["path"] = shift(ax.get("path"))
     _or = g.get("oracle") or {}
     if (_or.get("kind") or "") == "assert" and _or.get("step") == i and blk == "steps":
         import re as _re
@@ -849,7 +1006,7 @@ def add_session_ops(T, items, g, fixes):
 
 def _cstep(prog, as_, conn, ops):
     return {"prog": prog, "proc": "COMPOUND", "as": as_, "conn": conn,
-            "expect": "NFS4_OK",
+            "expect_reply": "NFS4_OK",
             "ops": [{"op": o, "expect": "NFS4_OK"} for o in ops]}
 
 
@@ -892,6 +1049,11 @@ GRACE_OPS = ("OP_OPEN", "OP_LOCK", "OP_LOCKT", "OP_LOCKU")
 
 def insert_steps(harness, sd, pos, hs, ss):
     k = len(hs)
+    for step in hs:
+        step.setdefault("expect_reply", step.get("expect") or "NFS4_OK")
+        step.pop("expect", None)
+        step.setdefault("passes", [])
+        step.setdefault("gate_fields", [])
     steps = harness.get("steps") or []
     _lab = str((steps[pos].get("overlap") if pos < len(steps) else "") or "")
     if _lab:
@@ -910,8 +1072,6 @@ def insert_steps(harness, sd, pos, hs, ss):
 
     harness["oracle_steps"] = [sh(x) for x in (harness.get("oracle_steps") or [])]
     for _o in (harness.get("oracle") or []):
-        if (_o.get("kind") or "") == "inject":
-            _o["step"] = sh(_o.get("step"))
         if (_o.get("kind") or "") == "probe":
             _o["when"] = sh(_o.get("when"))
             _c2 = _o.get("control") or {}
@@ -922,9 +1082,6 @@ def insert_steps(harness, sd, pos, hs, ss):
             _c = _o.get("control") or {}
             if isinstance(_c.get("step"), int):
                 _c["step"] = sh(_c["step"])
-    for ax in ((harness.get("mutation") or {}).get("axes") or []):
-        if (ax.get("block") or "steps") == "steps":
-            ax["step"] = sh(ax.get("step"))
     for rb in harness.get("repeat_blocks") or []:
         rb["from"], rb["to"] = sh(rb["from"]), sh(rb["to"])
     for c in harness.get("contend") or []:
@@ -1056,7 +1213,7 @@ def add_session(T, harness, sd, fixes):
             if S.nfs4_minor(tgt.get("prog") or "") >= 1
             else "SETCLIENTID→SETCLIENTID_CONFIRM")
     fixes.append(f"put the {k} session-setup steps ({what}) in front - the later step numbers were "
-                 f"pushed by {k} (oracle_steps, the mutation axes, repeat_blocks and contend included)")
+                 f"pushed by {k} (oracle_steps, repeat_blocks and contend included)")
     harness["steps_changed"] = list(harness.get("steps_changed") or []) + \
         [f"put {k} session-setup steps in front ({what})"]
 
@@ -1085,9 +1242,6 @@ def move_step(harness, sd, frm, to, fixes, why=""):
         _c = _o.get("control") or {}
         if isinstance(_c.get("step"), int):
             _c["step"] = mv(_c["step"])
-    for ax in ((harness.get("mutation") or {}).get("axes") or []):
-        if (ax.get("block") or "steps") == "steps" and isinstance(ax.get("step"), int):
-            ax["step"] = mv(ax["step"])
     for rb in harness.get("repeat_blocks") or []:
         _f, _t = mv(rb.get("from")), mv(rb.get("to"))
         rb["from"], rb["to"] = min(_f, _t), max(_f, _t)
@@ -1203,11 +1357,13 @@ def fill_teardown_block(T, R, harness, sd, fixes):
         if added:
             fixes.append("appended the declared 'clear everything' to teardown "
                          + " · ".join(added) + " - leaving the state of the identities "
-                         "steps used contaminates the next variant of the same boot)")
+                         "steps used contaminates the next execution of the same boot)")
 
 
-def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
+def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
+          approved_order=None):
     h = rec["hypothesis"]
+    trigger_point, expected_order = checked_order(rec, g, approved_order)
     trig = [s for s in (h.get("trigger") or []) if s.get("how") == "rpc"]
     dropped_local = [s for s in (h.get("trigger") or []) if s.get("how") != "rpc"]
     gsteps = g.get("steps") or []
@@ -1223,6 +1379,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
         t = trig[i] if i < len(trig) else {}
         act = (gs.get("action") or "").strip()
         prog = (gs.get("prog") or "").strip() or t.get("prog")
+        prog = normalize_program_alias(prog, gs)
+        gs["prog"] = prog
         proc = (gs.get("proc") or "").strip() or t.get("proc")
         if act:
             if act not in S.CONN_ACTIONS:
@@ -1234,20 +1392,46 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
             raise S.Bad(f"steps[{i}]: prog and proc are missing - the record's trigger did not write "
                         f"that either, so you have to write which RPC it is")
         if wrap_op(prog, proc, gs):
-            for ax in ((g.get("mutation") or {}).get("axes") or []):
-                if ax.get("kind") == "field" and ax.get("step") == i and \
-                        (ax.get("block") or "steps") == "steps" and \
-                        not str(ax.get("path") or "").startswith("ops["):
-                    ax["path"] = "ops[0]." + str(ax.get("path") or "")
             wrapped.append(f"steps[{i}] {prog}:{proc} → COMPOUND ops=[{proc.upper()}]")
             proc = "COMPOUND"
-        if not str(gs.get("expect") or "").strip():
+        if not str(gs.get("expect_reply") or "").strip():
             _ok = ok_status(T, prog, proc)
             if _ok:
-                gs["expect"] = _ok
-                fixes.append(f"steps[{i}]: `expect` was missing, so {_ok} (no rpc error) was taken "
+                gs["expect_reply"] = _ok
+                fixes.append(f"steps[{i}]: `expect_reply` was missing, so {_ok} (no rpc error) was taken "
                              f"as the default - if another status is expected, the generated output has to write it")
+        gs.pop("expect", None)
         eff.append({"prog": prog, "proc": proc})
+
+    card = rec.get("card") or {}
+    sketch = card.get("request_sketch") or []
+    if sketch:
+        if len(sketch) != len(gsteps):
+            raise S.Bad(f"steps has {len(gsteps)} entries but the immutable S1 request_sketch "
+                        f"has {len(sketch)}")
+        for i, (want, got, e) in enumerate(zip(sketch, gsteps, eff)):
+            want_prog = str(want.get("program") or "").strip().upper()
+            want_version = str(want.get("version") or "").strip()
+            want_proc = str(want.get("procedure") or "").strip().upper()
+            want_op = str(want.get("op") or "").strip().upper()
+            request = str(want.get("request") or "").lower()
+            if e.get("action"):
+                if callback_reply_action_matches(want, e["action"], e.get("prog")):
+                    continue
+                if not any(x in request for x in ("wait", "timer", "expiry", "grace", "gc")):
+                    raise S.Bad(f"steps[{i}] changes the S1 remote request into the local action "
+                                f"{e['action']!r}")
+                continue
+            got_prog = str(e.get("prog") or "").upper()
+            got_proc = str(e.get("proc") or "").upper()
+            if want_prog and not card_program_matches(want_prog, want_version, got_prog):
+                raise S.Bad(f"steps[{i}] changes the S1 program {want_prog!r} to {got_prog!r}")
+            if want_op:
+                ops = {str((x or {}).get("op") or "").upper() for x in got.get("ops") or []}
+                if want_op not in ops:
+                    raise S.Bad(f"steps[{i}] omits the immutable S1 NFSv4 op {want_op!r}")
+            elif want_proc and not _proc_matches(want_proc, got_proc):
+                raise S.Bad(f"steps[{i}] changes the S1 procedure {want_proc!r} to {got_proc!r}")
     for i, gs in enumerate(gsteps):
         if eff[i].get("action"):
             if gs.get("ops") or (gs.get("args") or []):
@@ -1285,11 +1469,6 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
                     + [(b, i, t.get("prog"), t)
                        for b in ("teardown", "contend")
                        for i, t in enumerate(g.get(b) or [])], g, fixes)
-    mut_at = {}
-    for ax in ((g.get("mutation") or {}).get("axes") or []):
-        if ax.get("kind") == "field" and isinstance(ax.get("step"), int):
-            mut_at.setdefault((ax.get("block") or "steps", ax["step"]),
-                              set()).add(ax.get("path"))
     slots = list(g.get("slots") or [])
     sd_steps = []
     for i, (t, gs) in enumerate(zip(eff, gsteps)):
@@ -1298,15 +1477,23 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
             continue
         args = fix_args(T, R, t.get("prog"), t.get("proc"), gs.get("args"),
                         gs.get("ops"), slots,
-                        mut_at.get(("steps", i)) or set(), f"steps[{i}]", fixes,
+                        set(), f"steps[{i}]", fixes,
                         rec["cand_id"], ident=gs.get("as"))
         gs["args"] = [{"path": k, "value": v} for k, v in args.items()]
         sd_steps.append({"args": args})
+    path_gate_bindings = []
+    path_gates = checked_path_gates(card, gsteps, sd_steps, path_gate_bindings)
 
-    def mk_step(t, s):
+    def mk_step(t, s, index):
+        card_step = ((sketch[index] or {}).get("step")
+                     if index < len(sketch) else index + 1)
         if t.get("action"):
             out = {"action": t["action"], "as": s.get("as"),
-                   "conn": s.get("conn")}
+                   "conn": s.get("conn"),
+                   "card_step": card_step,
+                   "expect_reply": s.get("expect_reply") or "",
+                   "passes": sorted({int(x) for x in s.get("passes") or []})}
+            out["gate_fields"] = list(s.get("gate_fields") or [])
             if t.get("prog"):
                 out["prog"] = t["prog"]
             if s.get("repeat") and int(s["repeat"]) > 1:
@@ -1315,13 +1502,15 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
                 out["repeat"] = max(1, int(s.get("repeat") or 1))
             return out
         out = {"prog": t.get("prog"), "proc": t.get("proc"),
-               "as": s.get("as"), "conn": s.get("conn")}
+               "as": s.get("as"), "conn": s.get("conn"),
+               "card_step": card_step}
         if s.get("auth") and s["auth"] != "sys":
             out["auth"] = s["auth"]
             if s.get("gss_token"):
                 out["gss_token"] = s["gss_token"]
-        if s.get("expect"):
-            out["expect"] = s["expect"]
+        out["expect_reply"] = s.get("expect_reply") or ""
+        out["passes"] = sorted({int(x) for x in s.get("passes") or []})
+        out["gate_fields"] = list(s.get("gate_fields") or [])
         if s.get("overlap"):
             out["overlap"] = s["overlap"]
         if s.get("repeat") and int(s["repeat"]) > 1:
@@ -1332,6 +1521,13 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
                           for o in s["ops"]]
         return out
 
+    targets = reach_targets(h, byfn or {}, rows or [], undriv)
+    trigger_fn = trigger_point.get("function")
+    if trigger_fn and trigger_fn not in {row.get("fn") for row in targets}:
+        targets.append({"fn": trigger_fn,
+                        "file": trigger_point.get("file") or byfn.get(trigger_fn),
+                        "why": "immutable S1 trigger_point"})
+
     harness = {
         "cand_id": rec["cand_id"],
         "class": h.get("class"),
@@ -1341,19 +1537,34 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
                 "from": str(src) if src else None,
                 **PROV.stamp()},
         "target": h.get("location"),
+        "trigger_point": trigger_point,
+        "path_gates": path_gates,
+        "path_gate_bindings": path_gate_bindings,
+        "harness_language_missing": [row for row in path_gate_bindings
+                                     if row["status"] == "harness language missing"],
+        "preconditions": card.get("preconditions") or [],
+        "expected_order": expected_order,
+        "expected_order_files": {
+            fn: byfn.get(fn) for path in
+            (expected_order.values() if isinstance(expected_order, dict) else [expected_order])
+            for fn in path if byfn.get(fn)},
+        "expected_order_locations": {
+            fn: {"file": row.get("file"), "line": row.get("line")}
+            for path in (expected_order.values()
+                         if isinstance(expected_order, dict) else [expected_order])
+            for fn in path for row in (rows or []) if row.get("fn") == fn},
         "gate": (rec.get("fact") or {}).get("gate"),
-        "reach_targets": reach_targets(h, byfn or {}, rows or [], undriv),
+        "reach_targets": targets,
         "oracle": pick_oracle(rec, g),
         "needs": {"export": LAB["export"], "file": LAB["file"], "fh": g["fh"],
                   "auth": LAB["auth"]},
         "identity": g.get("identity") or [],
         "slots": list(slots),
-        "mutation": check_mutation(g, T, R, eff, fixes),
         **({"trigger_dropped": [{"how": s.get("how"), "path": s.get("path"),
                                  "note": s.get("note")} for s in dropped_local]}
            if dropped_local else {}),
         **({"steps_changed": steps_changed} if steps_changed else {}),
-        "steps": [mk_step(t, s) for t, s in zip(eff, gsteps)],
+        "steps": [mk_step(t, s, i) for i, (t, s) in enumerate(zip(eff, gsteps))],
         "teardown": [{"prog": t.get("prog"), "proc": t.get("proc"),
                       "as": t.get("as"), "conn": t.get("conn"),
                       **({"ops": [{"op": o.get("op")} for o in t["ops"]]}
@@ -1367,7 +1578,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
                      "as": c.get("as"), "conn": c.get("conn"),
                      "at": int(c.get("at")) if str(c.get("at", "")).strip() != "" else None,
                      "why": c.get("why"),
-                     **({"expect": c["expect"]} if c.get("expect") else {}),
+                     "expect_reply": c.get("expect_reply") or "",
                      **({"repeat": int(c["repeat"])}
                         if c.get("repeat") and int(c["repeat"]) > 1 else {}),
                      **({"ops": [{"op": o.get("op")} for o in c["ops"]]}
@@ -1381,7 +1592,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
         "teardown": [],
         "contend": [{"args": fix_args(T, R, c.get("prog"), c.get("proc"),
                                       c.get("args"), c.get("ops"), slots,
-                                      mut_at.get(("contend", i)) or set(),
+                                      set(),
                                       f"contend[{i}]", fixes, rec["cand_id"],
                                       ident=c.get("as"))}
                     for i, c in enumerate(g.get("contend") or [])],
@@ -1401,7 +1612,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
     for i, t in enumerate(g.get("teardown") or []):
         a = fix_args(T, R, t.get("prog"), t.get("proc"), t.get("args"),
                      t.get("ops"), slots,
-                     mut_at.get(("teardown", i)) or set(), f"teardown[{i}]", fixes,
+                     set(), f"teardown[{i}]", fixes,
                      rec["cand_id"], ident=t.get("as"))
         if not t.get("ops"):
             fill_teardown(T, R, t.get("prog"), t.get("proc"), a,
@@ -1434,13 +1645,6 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
         bad = PROBE.check_spec(harness)
         if bad:
             raise S.Bad("a machine cannot judge the state observation specification: " + " · ".join(bad))
-    if INJECT.specs_of(harness):
-        for _o in INJECT.specs_of(harness):
-            if isinstance(_o.get("step"), int):
-                pass
-        bad = INJECT.check_spec(harness)
-        if bad:
-            raise S.Bad("a machine cannot set up the fault injection specification: " + " · ".join(bad))
     if not (harness.get("reach_targets") or []):
         raise S.Bad("reach_targets is missing - which function the defect is in cannot be told. "
                     "S4's verdict could not count a 'target', so it is not accepted")
@@ -1457,7 +1661,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None):
             _absent.append({"kind": "·".join(sorted({str(o.get("kind"))
                                                      for o in _ctl})),
                             "mode": "invalid",
-                            "why": ("the control variant is byte for byte the same as the trigger seed "
+                            "why": ("the control request is byte for byte the same as the trigger seed "
                                     "(what was changed: "
                                     + (" · ".join(_what)[:160] or "nothing") + ")")})
             for _o in (harness.get("oracle") or []):
@@ -1548,7 +1752,7 @@ def main(argv):
             r = json.loads(l)
             recs[r["cand_id"]] = r
     _CAND = re.compile(r"^(?:[A-Za-z0-9]+-)?c\d+\.json$")
-    made, failed, parked = [], [], []
+    made, failed, parked, not_run, pipeline_errors = [], [], [], [], []
     kept_pinned = []
     _skip_norec = []
     for gf in sorted(gdir.glob("*.json")):
@@ -1562,6 +1766,22 @@ def main(argv):
             if rec is None:
                 _skip_norec.append(cid)
                 continue
+            unavailable = unavailable_programs(g)
+            if unavailable:
+                parked.append({
+                    "cand_id": cid,
+                    "class": (rec.get("hypothesis") or {}).get("class"),
+                    "kernels_needed": [],
+                    "why": "program_unavailable_in_lab",
+                    "programs": unavailable,
+                    "oracle_kinds": [],
+                    "rec": rec,
+                    "call": _call_meta(gf),
+                    "detail": ("The generated request names a program the lab does not run: "
+                               + ", ".join(unavailable)
+                               + ". It is held back symmetrically, not treated as negative evidence."),
+                })
+                continue
             _or = g.get("oracle") or {}
             _kind = (_or.get("kind") or "sanitizer").strip().lower()
             if _kind == "none":
@@ -1572,7 +1792,7 @@ def main(argv):
                     raise S.Bad(
                         f"oracle.kind=none but a refusal reason is empty: "
                         f"{', '.join(_miss)}. For each of the five kinds (sanitizer · assert · probe · "
-                        f"leak · inject), write **one line on why it does not work** "
+                        f"leak), write **one line on why it does not work** "
                         f"in `oracle.no_oracle_why` - a machine compares that reason with "
                         f"the lab measurements")
                 _con = NOOR.check(rec, _w5, T, os.environ.get("KERNEL", "kasan"))
@@ -1588,23 +1808,27 @@ def main(argv):
             _san = (_or.get("sanitizer") or "").strip().lower()
             _owhy = (_or.get("why") or "")[:400] or "no reason was written"
             if _kind == "none" or (_kind == "sanitizer" and _san == "none"):
+                _gap = harness_language_gap(rec, g)
                 parked.append({
                     "cand_id": cid,
                     "class": (rec.get("hypothesis") or {}).get("class"),
                     "kernels_needed": [],
-                    "why": "s2_says_no_oracle",
+                    "why": "harness_language_inexpressible" if _gap else "s2_says_no_oracle",
+                    **({"missing_capability": _gap} if _gap else {}),
                     "oracle_kinds": [],
                     "rec": rec,
                     "no_oracle_why": _or.get("no_oracle_why") or {},
                     "facts_checked": NOOR.facts(
                         os.environ.get("KERNEL", "kasan")),
                     "call": _call_meta(gf),
-                    "detail": "S2 judged that this candidate cannot be seen **by any of the five "
+                    "detail": (("S2 could not encode the requested remote input: " + _gap + ". "
+                                if _gap else "")
+                               + "S2 judged that this candidate cannot be seen **by any of the five "
                               "kinds of oracle**: " + _owhy
-                              + ". **It was not measured, and this is not a refutation**",
+                              + ". **It was not measured, and this is not a refutation**"),
                     "oracle": rec.get("oracle")})
                 continue
-            if _kind in ("assert", "probe", "leak", "inject", "log"):
+            if _kind in ("assert", "probe", "leak", "log"):
                 pass
             elif _kind != "sanitizer":
                 parked.append({
@@ -1620,15 +1844,27 @@ def main(argv):
                                 "measured, and this is not a refutation**",
                     "oracle": rec.get("oracle")})
                 continue
-            harness, sd = build(rec, g, T, R, byfn, rows, src=src, undriv=undriv)
+            approved = None
+            jp = root / "out" / "judge" / f"{cid}.json"
+            if jp.is_file():
+                jd = json.loads(jp.read_text())
+                answer = jd.get("answer") or {}
+                if jd.get("valid") and (answer.get("expected_order") or {}).get("change"):
+                    approved = answer["expected_order"]
+            harness, sd = build(rec, g, T, R, byfn, rows, src=src, undriv=undriv,
+                                approved_order=approved)
+        except (S.Bad, xdr.XdrError) as e:
+            why = f"{type(e).__name__}: {e}"
+            failed.append((cid, why, harness_language_gap(rec, g, why)))
+            continue
         except Exception as e:
-            failed.append((cid, f"{type(e).__name__}: {e}"))
+            pipeline_errors.append((cid, type(e).__name__, str(e), traceback.format_exc()))
             continue
         warn = []
         try:
             bad = S.check(T, R, harness, sd, warn_out=warn)
         except Exception as e:
-            failed.append((cid, f"{type(e).__name__}: {e}"))
+            pipeline_errors.append((cid, type(e).__name__, str(e), traceback.format_exc()))
             continue
         notes = [w[len("note: "):] for w in warn if w.startswith("note: ")]
         hard = [w for w in warn if not w.startswith("note: ")]
@@ -1637,8 +1873,20 @@ def main(argv):
                                  for w in hard]
         if notes:
             harness["notes"] = (harness.get("notes") or []) + notes
+        if hard:
+            not_run.append({
+                "cand_id": cid, "stage": "s2", "verdict": "not_run",
+                "run_state": "not run", "kind": "concurrency_inexpressible",
+                "why": "; ".join(hard), "limits": harness["limits"],
+                "rec": rec, "call": _call_meta(gf),
+                "detail": ("S2's static harness check found that every overlapping request is "
+                           "NLM while lockd has one service thread. It is recorded, not sent to "
+                           "S3, and is not negative evidence."),
+            })
+            continue
         if bad:
-            failed.append((cid, f"{len(bad)} checks: " + " | ".join(bad[:3])))
+            why = f"{len(bad)} checks: " + " | ".join(bad[:3])
+            failed.append((cid, why, harness_language_gap(rec, g, why)))
             continue
         hp = root / "harness" / f"{cid}.json"
         sp = root / "seeds" / cid / "0001.json"
@@ -1676,13 +1924,31 @@ def main(argv):
         f = bdir / f"{cid}.json"
         if f.exists():
             f.unlink()
-    for cid, why in failed:
+    for cid, why, gap in failed:
         hp = root / "harness" / f"{cid}.json"
         if hp.exists() and not (root / "harness/pinned"
                                 / f"{cid}.json").is_file():
             _retire(root, cid, "build_rejected")
         (bdir / f"{cid}.json").write_text(json.dumps(
             {"cand_id": cid, "stage": "build", "why": why,
+             "category": "harness_language_inexpressible" if gap else "static_rejection",
+             **({"missing_capability": gap} if gap else {}),
+             "at": datetime.datetime.now().astimezone().isoformat(),
+             **PROV.stamp()}, ensure_ascii=False, indent=1) + "\n")
+    pdir = root / "out" / "pipeline_error"
+    pdir.mkdir(parents=True, exist_ok=True)
+    completed = (set(made) | {c for c, *_ in failed}
+                 | {r["cand_id"] for r in parked} | {r["cand_id"] for r in not_run})
+    for cid in completed:
+        (pdir / f"{cid}.json").unlink(missing_ok=True)
+    for cid, error_type, why, tb in pipeline_errors:
+        (bdir / f"{cid}.json").unlink(missing_ok=True)
+        hp = root / "harness" / f"{cid}.json"
+        if hp.exists() and not (root / "harness/pinned" / f"{cid}.json").is_file():
+            _retire(root, cid, "pipeline_error")
+        (pdir / f"{cid}.json").write_text(json.dumps(
+            {"cand_id": cid, "stage": "build", "kind": "pipeline_error",
+             "error_type": error_type, "why": why, "traceback": tb,
              "at": datetime.datetime.now().astimezone().isoformat(),
              **PROV.stamp()}, ensure_ascii=False, indent=1) + "\n")
     if parked:
@@ -1712,7 +1978,25 @@ def main(argv):
                 bp.unlink()
         print(f"  held back {len(parked)} (no oracle can see them, or there is no runner for "
               f"that kind): {sorted(ids)}")
-    seen = set(made) | {c for c, _ in failed} | {r["cand_id"] for r in parked}
+    nr = root / "parked" / "not_run.jsonl"
+    nr.parent.mkdir(parents=True, exist_ok=True)
+    nr_ids = {r["cand_id"] for r in not_run}
+    nr_old = _other_rows(nr, recs)
+    if not_run or nr_old:
+        nr.write_text("".join(json.dumps(r, ensure_ascii=False) + chr(10)
+                              for r in nr_old + not_run))
+    elif nr.exists():
+        nr.unlink()
+    for cid in nr_ids:
+        hp = root / "harness" / f"{cid}.json"
+        if hp.exists() and not (root / "harness/pinned" / f"{cid}.json").is_file():
+            _retire(root, cid, "not_run")
+        (root / "out/build" / f"{cid}.json").unlink(missing_ok=True)
+    if not_run:
+        print(f"  not run {len(not_run)} (concurrency_inexpressible at S2, before S3): "
+              f"{sorted(nr_ids)}")
+    seen = (set(made) | {c for c, *_ in failed} | {c for c, _, _, _ in pipeline_errors}
+            | {r["cand_id"] for r in parked} | nr_ids)
     seen |= {p_.stem for p_ in (root / "out" / "build").glob("*.json")}
     gen_ids = {json.loads(f.read_text()).get("cand_id") or f.stem
                for f in gdir.glob("*.json") if f.name != "failures.jsonl"}
@@ -1772,8 +2056,15 @@ def main(argv):
               f"The regenerated answers are in harness/alt/: {kept_pinned}")
     if failed:
         print(f"  failed {len(failed)}")
-        for cid, why in failed:
-            print(f"    {cid}: {why[:200]}")
+        for cid, why, gap in failed:
+            print(f"    {cid}: {why[:200]}"
+                  + (f" [harness language missing: {gap}]" if gap else ""))
+    if pipeline_errors:
+        print(f"  !! pipeline errors {len(pipeline_errors)} - these are not static refusals and "
+              "must not be sent back to the model")
+        for cid, error_type, why, _ in pipeline_errors:
+            print(f"    {cid}: {error_type}: {why[:200]}")
+    if failed or pipeline_errors:
         return 1
     return 0
 

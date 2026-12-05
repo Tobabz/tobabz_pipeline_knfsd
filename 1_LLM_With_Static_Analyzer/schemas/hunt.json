@@ -1,341 +1,162 @@
 {
- "type": "object",
- "additionalProperties": false,
- "required": [
-  "bundle_id",
-  "agent",
-  "result",
-  "lookups",
-  "findings",
-  "refuted"
- ],
- "properties": {
-  "bundle_id": {
-   "type": "string"
-  },
-  "agent": {
-   "type": "string",
-   "enum": [
-    "memory",
-    "lifetime",
-    "concurrency"
-   ]
-  },
-  "result": {
-   "type": "string",
-   "enum": [
-    "found",
-    "none"
-   ]
-  },
-  "lookups": {
-   "type": "array",
-   "items": {
-    "type": "string"
-   }
-  },
-  "findings": {
-   "type": "array",
-   "items": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-     "class",
-     "out_of_class",
-     "location",
-     "trigger",
-     "preconditions",
-     "attacker_input",
-     "decode_site",
-     "missing_check",
-     "target_value",
-     "impact",
-     "teardown",
-     "confidence",
-     "oracle",
-     "evidence",
-     "confirms_lead"
-    ],
-    "properties": {
-     "class": {
-      "type": "string",
-      "enum": [
-       "memory",
-       "lifetime",
-       "concurrency"
-      ]
-     },
-     "out_of_class": {
-      "type": "boolean"
-     },
-     "location": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-       "file",
-       "line"
-      ],
-      "properties": {
-       "file": {
-        "type": "string"
-       },
-       "line": {
-        "type": "integer"
-       }
-      }
-     },
-     "trigger": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-       "type": "object",
-       "additionalProperties": false,
-       "required": [
-        "what",
-        "how",
-        "prog",
-        "proc",
-        "path"
-       ],
-       "properties": {
-        "what": {
-         "type": "string"
-        },
-        "how": {
-         "type": "string",
-         "enum": [
-          "rpc",
-          "local"
-         ]
-        },
-        "prog": {
-         "type": [
-          "string",
-          "null"
-         ],
-         "enum": [
-          "nfs2",
-          "nfs3",
-          "nfs4.0",
-          "nfs4.1",
-          "nfs4.2",
-          "nfsacl2",
-          "nfsacl3",
-          "nlm1",
-          "nlm3",
-          "nlm4",
-          "nlm-cb1",
-          "nlm-cb3",
-          "nlm-cb4",
-          "nsm1",
-          "nfs4-cb",
-          null
-         ]
-        },
-        "proc": {
-         "type": [
-          "string",
-          "null"
-         ]
-        },
-        "path": {
-         "type": "string"
-        }
-       }
-      }
-     },
-     "preconditions": {
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bundle_id", "agent", "result", "lookups", "findings", "refuted"],
+  "properties": {
+    "bundle_id": {"type": "string"},
+    "agent": {"type": "string", "enum": ["memory", "lifetime", "concurrency"]},
+    "result": {"type": "string", "enum": ["found", "none"]},
+    "lookups": {"type": "array", "items": {"type": "string"}},
+    "findings": {
       "type": "array",
       "items": {
-       "type": "object",
-       "additionalProperties": false,
-       "required": [
-        "what",
-        "why",
-        "silent"
-       ],
-       "properties": {
-        "what": {
-         "type": "string"
-        },
-        "why": {
-         "type": "string"
-        },
-        "silent": {
-         "type": "boolean"
-        }
-       }
-      }
-     },
-     "attacker_input": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "decode_site": {
-      "anyOf": [
-       {
         "type": "object",
         "additionalProperties": false,
         "required": [
-         "fn",
-         "file",
-         "line"
+          "location", "trigger_point", "entry", "path_gates", "preconditions", "request_sketch",
+          "condition_values", "concurrency", "expected_observation", "evidence",
+          "assumptions", "non_remote_premises", "out_of_class", "confidence", "confirms_lead"
         ],
         "properties": {
-         "fn": {
-          "type": "string"
-         },
-         "file": {
-          "type": "string"
-         },
-         "line": {
-          "type": "integer"
-         }
+          "location": {
+            "type": "object", "additionalProperties": false,
+            "required": ["file", "line", "function", "class"],
+            "properties": {
+              "file": {"type": "string"}, "line": {"type": "integer"},
+              "function": {"type": "string"},
+              "class": {"type": "string", "enum": ["memory", "lifetime", "concurrency"]}
+            }
+          },
+          "trigger_point": {
+            "type": "object", "additionalProperties": false,
+            "required": ["file", "line", "condition", "quote"],
+            "properties": {
+              "file": {"type": "string"}, "line": {"type": "integer"},
+              "condition": {"type": "string", "minLength": 1},
+              "quote": {"type": "string", "minLength": 1}
+            }
+          },
+          "entry": {
+            "type": "object", "additionalProperties": false,
+            "required": ["program", "version", "procedure", "op", "call_path"],
+            "properties": {
+              "program": {"type": "string"}, "version": {"type": "string"},
+              "procedure": {"type": ["string", "null"]},
+              "op": {"type": ["string", "null"]},
+              "call_path": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+            }
+          },
+          "path_gates": {
+            "type": "array", "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["function", "file", "line", "quote", "pass_requires", "reject_line", "controlled_by"],
+              "properties": {
+                "function": {"type": "string"}, "file": {"type": "string"},
+                "line": {"type": "integer"}, "quote": {"type": "string", "minLength": 1},
+                "pass_requires": {"type": "string", "minLength": 1},
+                "reject_line": {"type": "integer"},
+                "controlled_by": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["step", "field"],
+                  "properties": {
+                    "step": {"type": "integer", "minimum": 1},
+                    "field": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          },
+          "preconditions": {
+            "type": "array", "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["state", "why", "how", "check"],
+              "properties": {
+                "state": {"type": "string"}, "why": {"type": "string"},
+                "how": {"type": "string"}, "check": {"type": "string"}
+              }
+            }
+          },
+          "request_sketch": {
+            "type": "array", "minItems": 1, "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["step", "request", "program", "version", "procedure", "op", "fields"],
+              "properties": {
+                "step": {"type": "integer", "minimum": 1}, "request": {"type": "string"},
+                "program": {"type": "string"}, "version": {"type": "string"},
+                "procedure": {"type": ["string", "null"]},
+                "op": {"type": ["string", "null"]},
+                "fields": {"type": "array", "items": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["field", "value"],
+                  "properties": {"field": {"type": "string"}, "value": {"type": "string"}}
+                }}
+              }
+            }
+          },
+          "condition_values": {
+            "type": "array", "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["field", "value", "why", "quote"],
+              "properties": {
+                "field": {"type": "string"}, "value": {"type": "string"},
+                "why": {"type": "string"}, "quote": {"type": "string"}
+              }
+            }
+          },
+          "concurrency": {
+            "anyOf": [
+              {"type": "null"},
+              {"type": "object", "additionalProperties": false,
+               "required": ["path_a", "path_b", "shared_object", "entry_a", "entry_b"],
+               "properties": {
+                 "path_a": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                 "path_b": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                 "shared_object": {"type": "string"},
+                 "entry_a": {"type": "string"}, "entry_b": {"type": "string"}
+               }}
+            ]
+          },
+          "expected_observation": {
+            "type": "object", "additionalProperties": false,
+            "required": ["kind", "match"],
+            "properties": {
+              "kind": {"type": "string", "enum": ["sanitizer", "assert", "probe", "leak", "log"]},
+              "match": {"type": "string"}
+            }
+          },
+          "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}},
+          "assumptions": {"type": "array", "items": {"type": "string"}},
+          "non_remote_premises": {
+            "type": "array",
+            "items": {"type": "string", "enum": [
+              "allocation_failure", "fault_injection", "inserted_delay", "local_admin"
+            ]}
+          },
+          "out_of_class": {"type": "boolean"},
+          "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+          "confirms_lead": {"type": "boolean"}
         }
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "missing_check": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "target_value": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "impact": {
-      "type": "string"
-     },
-     "teardown": {
-      "type": [
-       "string",
-       "null"
-      ]
-     },
-     "confidence": {
-      "type": "string",
-      "enum": [
-       "low",
-       "medium",
-       "high"
-      ]
-     },
-     "oracle": {
-      "type": "array",
-      "items": {
-       "type": "object",
-       "additionalProperties": false,
-       "required": [
-        "kind",
-        "match"
-       ],
-       "properties": {
-        "kind": {
-         "type": "string",
-         "enum": [
-          "sanitizer",
-          "assert",
-          "probe",
-          "leak",
-          "inject"
-         ],
-         "description": "what it is judged by. Which kinds this round collects is set by `oracle_policy.kinds` in `lab.json`, and the policy block of the prompt says what has to be written for each kind. If none of the kinds can judge it, leave oracle as an **empty array** and write why none of the five kinds works"
-        },
-        "match": {
-         "type": "string"
-        }
-       }
       }
-     },
-     "evidence": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-       "type": "object",
-       "additionalProperties": false,
-       "required": [
-        "file",
-        "line",
-        "quote"
-       ],
-       "properties": {
-        "file": {
-         "type": "string"
-        },
-        "line": {
-         "type": "integer"
-        },
-        "quote": {
-         "type": "string"
+    },
+    "refuted": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["hypothesis", "reason", "evidence", "of"],
+        "properties": {
+          "hypothesis": {"type": "string"}, "reason": {"type": "string"},
+          "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+          "of": {"type": "string", "enum": ["lead", "own"]}
         }
-       }
       }
-     },
-     "confirms_lead": {
-      "type": "boolean"
-     }
     }
-   }
   },
-  "refuted": {
-   "type": "array",
-   "items": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-     "hypothesis",
-     "reason",
-     "evidence",
-     "of"
-    ],
-    "properties": {
-     "hypothesis": {
-      "type": "string"
-     },
-     "reason": {
-      "type": "string"
-     },
-     "evidence": {
-      "type": "array",
-      "items": {
-       "type": "object",
-       "additionalProperties": false,
-       "required": [
-        "file",
-        "line",
-        "quote"
-       ],
-       "properties": {
-        "file": {
-         "type": "string"
-        },
-        "line": {
-         "type": "integer"
-        },
-        "quote": {
-         "type": "string"
-        }
-       }
+  "$defs": {
+    "evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "line", "quote"],
+      "properties": {
+        "file": {"type": "string"}, "line": {"type": "integer"}, "quote": {"type": "string"}
       }
-     },
-     "of": {
-      "type": "string",
-      "enum": [
-       "lead",
-       "own"
-      ]
-     }
     }
-   }
   }
- }
 }

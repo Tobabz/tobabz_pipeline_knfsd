@@ -7,7 +7,8 @@ probe - it is read through the server guest's tracefs `kprobe_events`. No new to
   · `kprobe:<function>` / `kretprobe:<function>` / `tracepoint:<subsys>:<name>`
   · the values to read are `read: [{name, expr}]`, where `expr` is
       `$retval`            the return value of a kretprobe
-      `arg0` ... `arg5`      the argument itself (x86-64 SysV: %di %si %dx %cx %r8 %r9)
+      `arg0` ... `arg5`      the argument itself on a kprobe (x86-64 SysV: %di %si %dx %cx %r8 %r9).
+                            A kretprobe may read only `$retval`; its argument registers are not reliable.
       `arg0-><struct>.<field>` a struct field - **the offset is taken from the build output by a machine**
                            (`pahole`). It is not written by hand. BTF is not in this kernel
                            (`/sys/kernel/btf/vmlinux` is missing - measured)
@@ -327,6 +328,9 @@ def check_spec(harness, kernel="kasan"):
                 elif ex == "$retval" and how != "kretprobe":
                     bad.append(f"{w}: `$retval` is only read on a kretprobe "
                                f"(attach is {how})")
+                elif how == "kretprobe" and ex != "$retval":
+                    bad.append(f"{w}: a kretprobe may only read `$retval`; function arguments "
+                               "are no longer reliable at return time (use a kprobe for arguments)")
             names = [str((r or {}).get("name") or "") for r in rd]
             used = set(re.findall(r"probe\.(?:first|last|delta|distinct|values)"
                                   r"\.([A-Za-z_][A-Za-z0-9_]*)",
@@ -345,7 +349,7 @@ def check_spec(harness, kernel="kasan"):
         c = o["control"]
         if not isinstance(c, dict) or not ((c.get("args") or {}) or (c.get("slots") or {})):
             bad.append(f"{w}: control has no `args` or `slots` - a control is "
-                       f"**the variant with only the trigger value changed to a normal one**")
+                       f"**the control request with only the trigger value changed to a normal one**")
         elif not str(c.get("why") or "").strip():
             bad.append(f"{w}: control.why is missing")
     return bad
@@ -451,6 +455,39 @@ def summarise(rows):
     return out
 
 
+USED_FIELD = re.compile(
+    r"probe\.(?:first|last|delta|distinct|values)\.([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def pair_observation_problem(trigger, control):
+    if ((trigger.get("drove_path") is False and trigger.get("s3_gate") != "pass")
+            or (control.get("drove_path") is False and control.get("s3_gate") != "pass")):
+        return "the trigger or control did not drive the declared path"
+    ctrl = {o.get("i"): o for o in (control.get("oracles") or [])}
+    for tr in trigger.get("oracles") or []:
+        if tr.get("verdict") != "violated":
+            continue
+        co = ctrl.get(tr.get("i")) or {}
+        names = sorted(set(USED_FIELD.findall(str(tr.get("predicate") or ""))))
+        for name in names:
+            values = []
+            present = True
+            for row in (tr, co):
+                got = (((row.get("observed") or {}).get("probe") or {})
+                       .get("values", {}).get(name))
+                if not got:
+                    present = False
+                else:
+                    values.extend(got)
+            if not present:
+                return (f"probe field `{name}` was not read in every trigger/control run; "
+                        "the expression is indeterminate")
+            if len({json.dumps(v, sort_keys=True) for v in values}) <= 1:
+                return (f"probe field `{name}` was constant in every trigger/control observation "
+                        f"({values[0]!r}); the expression is indeterminate")
+    return ""
+
+
 def judge(harness, obs, run=None):
     rs = []
     for k, o in enumerate(specs_of(harness)):
@@ -462,7 +499,8 @@ def judge(harness, obs, run=None):
             rec["why"] = f"the run is not ok ({run.get('run')})"
             rs.append(rec)
             continue
-        if run is not None and run.get("drove_path") is False:
+        if (run is not None and run.get("drove_path") is False
+                and run.get("s3_gate") != "pass"):
             rec["why"] = ("drove_path is false in the transcript - it cannot be told from "
                           "the observation of a run that did not drive the path")
             rs.append(rec)
@@ -506,6 +544,8 @@ def judge(harness, obs, run=None):
     roll = ("violated" if "violated" in vs else
             "satisfied" if vs and all(v == "satisfied" for v in vs) else "unjudged")
     return {"cand_id": harness.get("cand_id"), "kind": "probe", "verdict": roll,
+            "drove_path": None if run is None else run.get("drove_path"),
+            "s3_gate": None if run is None else run.get("s3_gate"),
             "oracles": rs}
 
 
@@ -542,8 +582,10 @@ def parse_kmemleak(text):
 
 def leak_judge(before, scan1, scan2, targets, scope=(), run=None):
     if run is not None and (run.get("run") != "ok"
-                            or run.get("drove_path") is False):
+                            or (run.get("drove_path") is False
+                                and run.get("s3_gate") != "pass")):
         return {"kind": "leak", "verdict": "unjudged",
+                "s3_gate": None if run is None else run.get("s3_gate"),
                 "why": (f"the run is {run.get('run')} and drove the path="
                         f"{run.get('drove_path')} - the leak cannot be told "
                         f"(first step that disagreed {run.get('first_mismatch')})"),
@@ -577,6 +619,7 @@ def leak_judge(before, scan1, scan2, targets, scope=(), run=None):
             kept.append(rec)
     verdict = "violated" if rep else ("satisfied" if not kept else "unjudged")
     return {"kind": "leak", "verdict": verdict,
+            "s3_gate": None if run is None else run.get("s3_gate"),
             "why": (f"{len(rep)} leaked objects go through the target function" if rep else
                     (f"{len(kept)} objects left but not the target - it is not told"
                      if kept else "no object is left")),
@@ -672,6 +715,10 @@ def main(argv):
     if a.leak:
         h = L(a.leak[0])
         tg = [t.get("fn") for t in (h.get("reach_targets") or []) if t.get("fn")]
+        trigger = ((h.get("trigger_point") or {}).get("function")
+                   or (h.get("target") or {}).get("function"))
+        if trigger and trigger not in tg:
+            tg.append(trigger)
         sc = []
         p = PREP / "surface.jsonl"
         if p.is_file():

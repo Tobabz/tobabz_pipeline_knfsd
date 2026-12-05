@@ -42,6 +42,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 S1 = HERE.parent
 PREP = S1.parent / "0_Pipeline_Preparation"
 SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
+sys.path.insert(0, str(PREP / "bin"))
+import scopelib
 
 SPLIT_LINES = 2500
 
@@ -54,7 +56,7 @@ def outputs(d):
 
 class Index:
     def __init__(self):
-        d = json.loads((PREP / "scope.json").read_text())
+        d = scopelib.load(PREP)
         self.dirs = tuple(d["dirs"])
         self.files = tuple(d["files"])
         self.excl = tuple(d.get("exclude_dirs") or ())
@@ -88,9 +90,7 @@ class Index:
         self._text = {}
 
     def in_scope(self, rel):
-        if self.excl and str(rel).startswith(self.excl):
-            return False
-        return rel.startswith(self.dirs) or rel in self.files
+        return scopelib.ok(PREP, rel)
 
     def is_dep(self, rel):
         return self.in_scope(rel) or bool(self.dep_rx.match(rel))
@@ -114,7 +114,7 @@ class Index:
 
     def all_scope_files(self):
         out = [r["file"] for r in self.surface if r.get("file")]
-        out += list(self.files)
+        out += list(scopelib.matched_files(PREP, SRC))
         return [f for f in dict.fromkeys(out) if (SRC / f).is_file()]
 
     def scope_files(self):
@@ -696,7 +696,6 @@ def cmd_build(idx, args):
                 "suspect_class": b.get("suspect_class") or [],
                 "anchor": b.get("anchor"),
                 "confidence": b.get("confidence"),
-                "priority": b.get("priority") or {},
                 "ranges": [
                     {"file": r, "line": [a, bb], "why": why} for r, a, bb, why in rngs4
                 ],

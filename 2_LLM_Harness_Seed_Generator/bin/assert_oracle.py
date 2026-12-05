@@ -370,7 +370,7 @@ def check_spec(harness):
                 bad.append(f"{w}: `{f}` is missing - "
                            + ("an assert with no basis (an RFC clause or the intent of the kernel code) "
                               "is not accepted" if f == "spec" else
-                              "an assert with no control variant is not accepted"
+                              "an assert with no control request is not accepted"
                               if f == "control" else
                               "the specification falls short"))
         if bad and any(w in b for b in bad):
@@ -428,7 +428,7 @@ def check_spec(harness):
                                    f"{_cn} of steps[{_ci}]")
         if not isinstance(c, dict) or not ((c.get("args") or {}) or (c.get("slots") or {})):
             bad.append(f"{w}: control has no `args` or `slots` - a control is "
-                       f"**the variant with only the trigger value changed to a normal one**")
+                       f"**the control request with only the trigger value changed to a normal one**")
         elif not (c.get("why") or "").strip():
             bad.append(f"{w}: control.why is missing - why is that value a normal one")
         else:
@@ -454,11 +454,13 @@ def judge_one(spec, run):
     if run.get("run") != "ok":
         rec["why"] = f"the run is not ok ({run.get('run')}) - it cannot be told from the response"
         return rec
-    if run.get("drove_path") is False:
+    if run.get("drove_path") is False and run.get("s3_gate") != "pass":
         rec["why"] = ("drove_path is false in the transcript - it cannot be told from "
                       f"response of a run that did not step on the path (first step that disagreed "
                       f"{run.get('first_mismatch')})")
         return rec
+    if run.get("drove_path") is False:
+        rec["notes"].append("the S3 order+line gate passed; the S4 response mismatch is recorded but does not discard oracle evidence")
     try:
         node = parse(spec["predicate"])
     except (Bad, KeyError) as e:
@@ -517,6 +519,11 @@ def combine(trig, ctrl):
     if ctrl is None:
         return {"verdict": "unjudged",
                 "why": "the control could not be run - a violation alone is not a verdict"}
+    if trig.get("kind") == "probe":
+        import probe_oracle
+        problem = probe_oracle.pair_observation_problem(trig, ctrl)
+        if problem:
+            return {"verdict": "unjudged", "why": problem}
     cv = ctrl.get("verdict")
     if cv == "satisfied":
         return {"verdict": "reported",
@@ -531,6 +538,12 @@ def combine(trig, ctrl):
 
 
 def like(cur, v):
+    if isinstance(cur, (list, dict)) and isinstance(v, str):
+        try:
+            parsed = json.loads(v)
+        except ValueError:
+            return v
+        return parsed if isinstance(parsed, type(cur)) else v
     if isinstance(cur, bool):
         return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1")
     if isinstance(cur, int) and isinstance(v, str):
@@ -548,7 +561,7 @@ def like(cur, v):
     return v
 
 
-CONTROL_KINDS = ("assert", "probe", "sanitizer", "leak", "inject", "log")
+CONTROL_KINDS = ("assert", "probe", "sanitizer", "leak", "log")
 
 
 def ctl_map(c, key, namekey):

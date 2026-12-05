@@ -132,6 +132,8 @@ def main(argv):
                 "branch_before": prev}
     rec = {"tgz": a.tgz, "gcov_build": str(GB), "placed": placed,
            "lines": asked,
+           "line_counts": {f: {str(n): row.get("count") for n, row in ls.items()}
+                           for f, ls in LINES.items()},
            "_lines_why": "the line the candidate pointed at and **the branch in front of it**. count=null is "
                          "a line that is not code (a declaration, a brace) and is not 'not reached'. "
                          "measured=false means that line is not in that file's .gcov "

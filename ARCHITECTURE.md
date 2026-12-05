@@ -44,20 +44,21 @@ flowchart TD
     subgraph S2 ["S2 - harness and seeds (LLM)"]
         FS --> GP[gen_prompts.py]
         GP --> GL[[generation call]]
-        GL --> BH[build_harness.py + seed.py<br/>oracle injection]
+        GL --> BH[build_harness.py + seed.py<br/>oracle assembly]
         BH --> HS[(2_gen/harness/*.json<br/>2_gen/seeds/*/0001.json)]
     end
 
     subgraph S3 ["S3 - does it reach? (gcov lab)"]
-        HS --> ME[measure.sh<br/>run_harness.py + gcov_calls.py]
+        HS --> ME[3 isolated gcov workers<br/>ftrace/kprobe + gcov in one execution]
         ME --> GA{gate.sh}
         GA -->|pass| OK[(3_test/gate/*.jsonl<br/>3_test/reach/*.json)]
-        GA -->|fail| RP[retry_prompt.py] -.->|regenerate| GL
+        GA -->|fail| SJ[[s3_judge]]
+        SJ -->|retry| RP[retry_prompt.py] -.->|regenerate| GL
+        SJ -->|cited discard| GD[(judge/discards audit)]
     end
 
     subgraph S4 ["S4 - shake it and judge (sanitizer labs)"]
-        OK --> MU[mutate.py]
-        MU --> FZ[fuzz.sh: send, observe, classify]
+        OK --> FZ[fuzz.sh: repeat exact seed, observe, classify]
         FZ --> OR{oracle.py<br/>target / in_scope<br/>out_of_scope / background}
         OR --> VD[(4_fuzz/fuzz/*.json)]
         VD --> AC[acceptance.py<br/>reported_ledger.json]
@@ -77,9 +78,9 @@ flowchart TD
 | `0_Pipeline_Preparation/surface.jsonl` | S0 `surface.py`, promoted by `verify.py` | S1-S4 | one row per function of the scope: the gate in front of it, whether a packet was measured reaching it, coverage, where it sits in the pipeline |
 | `0_Pipeline_Preparation/evidence/edges.jsonl` | S0 `build_graph.py` | S1 `bundle.py` | the call graph bundles and caller chains are cut from |
 | `runs/<round>/1_llm/pool/export/for_s2.jsonl` | S1 `pool.py export` | S2 | the ranked queue of candidate records that passed every machine verdict |
-| `runs/<round>/2_gen/harness/<cand>.json`, `.../seeds/<cand>/0001.json` | S2 `build_harness.py`, `seed.py` | S3, S4 | the requests to send, the identities, the oracle, the mutation strategy |
+| `runs/<round>/2_gen/harness/<cand>.json`, `.../seeds/<cand>/0001.json` | S2 `build_harness.py`, `seed.py` | S3, S4 | the exact requests to send, identities, oracle, and control |
 | `runs/<round>/3_test/gate/<cand>.jsonl`, `.../reach/<cand>.json` | S3 `gate.sh` | S4 | the decision, and the transcript with the per-function call counts behind it - S4 reads both |
-| `runs/<round>/4_fuzz/fuzz/<cand>.<kernel>.json` | S4 `fuzz.sh` | ledger, `diagnose.py` | the verdict for one pair, the variants run, what the oracles saw |
+| `runs/<round>/4_fuzz/fuzz/<cand>.<kernel>.json` | S4 `fuzz.sh` | ledger, `diagnose.py` | the verdict for one pair, exact-seed executions, and what the oracles saw |
 | `runs/<round>/4_fuzz/reported_ledger.json` | `bin/acceptance.py` | `confirm_queue.sh`, `RESULT.md` | one row per reported pair, and which pairs still need a confirming run |
 
 A **pair** is one candidate against one sanitizer kernel (`<cand>.<kernel>`);
@@ -124,7 +125,9 @@ other stages keep calling. `bin/tokens.py` appends the usage of each call to
 `runs/<round>/tokens.jsonl`.
 
 **Parallelism.** `PAR` sets how many codex calls run at once (S1 and S2).
-S3 is serial, because it owns the gcov lab. S4 runs one **lane per kernel**
+S3 owns three isolated gcov server/client pairs and feeds them from one work
+queue; each worker has its own overlay, ports, trace buffer and gcov reset.
+S4 runs one **lane per kernel**
 (`run_lanes()`), and inside a lane the pairs run one after another;
 `S4_SERIAL=1` runs the lanes one after another instead of concurrently.
 
@@ -246,8 +249,10 @@ filter leaves such a candidate out of the queue, and S3's own guard skips it
 - which is also where the relocation path below starts.
 
 `fold` writes `candidates.jsonl` (idempotent), `export` writes the ranked
-queue `export/for_s2.jsonl`. Ranking combines the record's own confidence
-with the S0 facts (a bypass outranks G0, which outranks observed execution).
+queue `export/for_s2.jsonl`. The machine score is `s0_location + changed_7_4`:
+a bypass outranks G0, which outranks G1, and code changed since 7.3.1 adds one.
+Ties prefer `e3_confirmed` and then source location; defect classes are selected
+round-robin so one class cannot push every other class behind it.
 `recheck_bundles.jsonl` lists bundles whose every candidate dropped out, so
 that bundle × lens can be read again.
 
@@ -275,24 +280,23 @@ kernel's own `xdrgen`), the role table `xdr/field_roles.json`, and
 2. `bin/gen_prompts.py` writes one prompt per candidate: the record, the
    lab's facts, the fields of the procedures involved with their roles and
    bounds, the response fields an assertion may use, the available oracle
-   kinds, the slab caches and fault-injection points the lab actually has.
+   kinds and the slab caches the lab actually has.
 3. **generation call** (`bin/run_gen.sh`): `agents/gen/AGENTS.md` +
    `schemas/gen.json`. A preflight static check runs on the first answer
    before the rest are started.
 4. `bin/build_harness.py` + `bin/seed.py` assemble the harness and the seed
    from the answer: identities and slots, steps and their encoded
-   arguments, teardown, the contending step, the repeat blocks, and the
-   mutation strategy. `bin/xdr.py`/`xdr_tables.py` do the encoding;
+   arguments, teardown, the contending step, repeat blocks, and the control.
+   `bin/xdr.py`/`xdr_tables.py` do the encoding;
    `bin/trim_prompt.py` shortens a prompt that was cut by a limit.
-5. Oracle injection, one module per kind:
+5. Oracle assembly, one module per kind:
 
 | kind | module | what it is |
 |---|---|---|
 | `sanitizer` | routed by `lab.json` `oracle_match` | the kernel prints a report; the prefix picks the kernel |
-| `assert` | `bin/assert_oracle.py` | a machine computes an expression over the response, against a control variant |
+| `assert` | `bin/assert_oracle.py` | a machine computes an expression over the response, against a control execution |
 | `probe` | `bin/probe_oracle.py` | kernel state read through the guest's tracefs (kprobe, kretprobe, tracepoint) or a slab object count |
 | `leak` | `bin/probe_oracle.py` | kmemleak, with the allocation's stack through the target function |
-| `inject` | `bin/inject_oracle.py` | the kernel's own fault injection (failslab, fail_function) |
 | `log` | `bin/log_oracle.py` | a kernel log line that fires only under the trigger |
 | `none` | `bin/no_oracle.py` | the model must say why each kind cannot see it; the machine compares those reasons against the lab's measured facts |
 
@@ -301,11 +305,14 @@ checks: only declared fields and listed enum values, byte fields in hex of
 even length, no field the harness fills itself, no identity slot written as
 bytes, the step count and order unchanged, teardown clearing every slot the
 steps used, a control that differs from the trigger in bytes and still
-encodes. A candidate whose oracle routes to no enabled kernel is **parked**
+encodes. Each step also declares its expected reply and the one-based S1
+path gates it must pass; every gate's request controller must be present in
+that step's encoded seed. A candidate whose oracle routes to no enabled kernel is **parked**
 with the reason - not a refutation.
 
-**Retry.** `run.py` runs `s2_fix_rejected()`: a static refusal is fed back
-and the call repeated, up to a limit, since no measurement budget was spent.
+**Attempt cap.** The first S2 answer, static build feedback and S3 measurement
+feedback share one per-candidate cap (four by default). There is no hidden
+second S2 sample outside that ledger.
 
 ### S3 - does the harness reach the target?
 
@@ -317,16 +324,20 @@ refute anything.
 
 1. The scope guard: the candidate's location is checked against the S0 scope
    (`scopelib.py`), and an out-of-scope location is recorded and skipped.
-2. `bin/measure.sh` - isolates the previous candidate's state, resets gcov,
-   runs the harness (`bin/run_harness.py`: identities, connections, overlap
-   groups, repeat blocks, callbacks, the deferred wait), collects gcov and
-   isolates again. The order is recorded with the measurement.
-3. `bin/gcov_calls.py` turns the collected `.gcda` into per-function and
-   per-line call counts for the declared targets.
-4. The gate decides: `gate=pass` when every declared target function was
-   reached, with the step statuses matching what the record said; otherwise
-   it ranks what did happen (drove the path / did not drive it) and records
-   the first step that disagreed.
+2. `bin/measure.sh` limits ftrace to the traceable `expected_order` functions,
+   uses a kprobe for a symbolized but untraceable trigger, resets gcov, and
+   records server-side marker boundaries around the same harness execution.
+3. `bin/gcov_calls.py` reads the same execution's `.gcda`, including the
+   immutable trigger line and every path-gate condition/rejection line. Each
+   gate is marked passed, rejected, or not reached and paired with its step
+   response and trace window. The machine passes only when the traceable order
+   is a subsequence of the attributed events and the trigger line count is
+   positive. A gcov-kernel oops, BUG or hang is separately recorded as a
+   strong signal and admitted regardless of those two booleans.
+4. On failure, `s3_order.py` puts precondition checks and the first failed gate
+   before the mismatch, trace excerpt, deepest gcov point, annotated source
+   and previous mismatches. `s3_judge` either names that gate plus a concrete
+   replacement request field/value for S2, or supplies a machine-checked cited discard.
 
 **Outputs.** `3_test/reach/<cand>.json` (the transcript and the per-function
 counts), `3_test/gate/<cand>.jsonl` (one line per attempt, the decision last)
@@ -335,41 +346,39 @@ ran out of tries, with the kind of giving up). S4 reads the gate decision and
 the reach record together; `rederive.py` reads the `record_path_wrong` rows
 of `given_up.jsonl`.
 
-**Rollback to S2.** `bin/retry_prompt.py` builds a feedback prompt from the
-measurement - what each step answered, which functions were not reached,
-which branch in front of the target never turned - and `run.py` sends it
-back for regeneration (`MAX_RETRY`, and only for a candidate whose reach
-improved). The provenance stamp is part of the count, so a candidate is not
-re-tried against the same code and the same input twice.
+**Rollback to S2.** `bin/retry_prompt.py` includes the machine-checked judge
+instruction. The trigger point can never change; an order correction is
+accepted only when the judge cited exact source. Invalid discard evidence is
+converted to retry, while a valid discard keeps its bundle, answer and check
+under `3_test/judge/discards/`.
 
 ### S4 - shake it and judge
 
-**Purpose.** Mutate the admitted seeds against sanitizer kernels and decide
+**Purpose.** Run admitted exact seeds against sanitizer kernels and decide
 what the kernel's own reports mean.
 
 **Order** (`bin/fuzz.sh`, one pair at a time)
 
-1. **Variants.** `bin/mutate.py` generates them: the strategy S2 wrote runs
-   first (the only axis that knows the candidate), then the seed values, the
-   identity slots, the time axis (waits, connection counts, overlap
-   windows), and the general sweep. The order is the budget - what is first
-   runs first.
+1. **Exact seed.** KASAN and KMSAN run the S2 seed once. KCSAN repeats that
+   same seed up to 30 times or 300 seconds. No generated value, timing, or
+   failure-injection variations are introduced.
 2. **Baseline.** The pair's dmesg is recorded in full before the harness
    sends anything, so a report that the facility itself produces can be told
    from the pair's own.
-3. **Per variant.** The harness is sent with that variant;
+3. **Per exact-seed execution.** The harness is sent without generated variants;
    `bin/observe.sh` and the oracle modules read what came back - the
    response for an assertion, tracefs for a probe, `/proc/slabinfo` for a
    slab count, kmemleak for a leak, the kernel log for a log oracle.
    `bin/hang_probe.sh` watches for a server that stops answering.
-4. **Classification.** `bin/oracle.py` tells the reports into four strands:
-   **target** (the function the oracle names is on the stack - the pair stops
-   there and is reported), **in_scope** (a function inside the S0 scope is on
-   the stack but it is not this candidate's target), **out_of_scope** (not one
-   scope function on the stack - most likely background, and kept in full),
-   and **background** (it was in the baseline before the harness sent
-   anything, or the same head line fired under several candidates, so it is
-   taken out of target).
+4. **Classification.** `bin/oracle.py` attributes sanitizer reports by the defect
+   **head** (for KCSAN, the top function of each access stack). A report is
+   **target** only when that head matches the candidate target, and **in_scope**
+   when the head is in S0 scope but is not the candidate target. An in-scope
+   function appearing only as a caller is kept separately as **caller-only**, not
+   counted as target or in-scope. The one exception is a `leak` oracle: kmemleak
+   uses the allocation backtrace through the target with a zero baseline.
+   **out_of_scope** contains reports whose head is outside scope, while
+   **background** contains baseline reports and eligible repeated head signatures.
    The in-scope strand is a result in its own right: `run.py` writes those
    reports into `runs/<round>/recheck_bundles.jsonl`, and the next round's
    `run_s1.sh` passes that file to `bundle.py --recheck`, which puts the
@@ -405,11 +414,11 @@ on a fresh overlay, rebooting between runs:
 |---|---|---|
 | no traffic | nothing | the lab producing the signature by itself |
 | control | the same harness with only the trigger's field at a normal value | the input not being the cause |
-| alone | the harness before the mutation | the harness itself producing it |
-| trigger | the variant that reported | that it does not reproduce |
+| alone | the exact harness and seed | the harness itself producing it |
+| trigger | the execution that reported | that it does not reproduce |
 
 The report stands only if the trigger fires and the other phases stay quiet.
-For a pair with no declared control the pre-mutation harness is the control,
+For a pair with no declared control the exact seed is the control baseline,
 and that is recorded rather than used to demote. A declared control can be
 asked for afterwards with `2_*/bin/control_ask.py` and the `control` agent.
 
@@ -458,7 +467,7 @@ Paths are relative to the repository root. `0_` is
 | `0_/bin/scopelib.py` | the only reader of `scope.json` |
 | `0_/bin/kcsan_scope.py` | limits KCSAN instrumentation to the scope (writes markers into the kernel tree, `--revert` undoes them) |
 | `0_/bin/build_lab_kernel.sh` | builds a bootable lab kernel plus its modules tarball |
-| `0_/bin/lab_evidence.sh` | per-lab facts: the slab caches and the fault-injection list of that kernel |
+| `0_/bin/lab_evidence.sh` | per-lab facts such as the slab caches of that kernel |
 | `0_/bin/common.sh` | the shared paths and helpers of the S0 scripts |
 | `0_/scope.json` | the scope: directories, files, gated directories, exclusions |
 | `0_/lab.json` | the lab: topology, guest, export and fixtures, kernels, capabilities, oracle policy, concurrency facts |
@@ -519,21 +528,21 @@ Paths are relative to the repository root. `0_` is
 |---|---|
 | `2_/bin/run_gen.sh` | the generation call, with the preflight check and the gate |
 | `2_/bin/gen_prompts.py` | writes the per-candidate prompt (record, lab facts, field tables, oracle kinds) |
-| `2_/bin/build_harness.py` | assembles the harness from the answer and injects the oracle |
+| `2_/bin/build_harness.py` | assembles the harness and oracle from the answer |
 | `2_/bin/seed.py` | the seed values, the role table and the static checks |
 | `2_/bin/xdr.py`, `xdr_tables.py`, `nfs4_tables.py`, `rfc_xdr.py` | the wire-format tables and the encoder |
 | `2_/bin/gen_tables.sh` | generates the five tables from the `.x` files and the kernel's `xdrgen` |
 | `2_/bin/rpclib.py` | the RPC layer the harness runs on |
 | `2_/bin/lab.py` | reads `lab.json` for the prompt and the builders |
-| `2_/bin/assert_oracle.py`, `probe_oracle.py`, `log_oracle.py`, `inject_oracle.py`, `no_oracle.py` | one module per oracle kind, including the refusal reasons |
+| `2_/bin/assert_oracle.py`, `probe_oracle.py`, `log_oracle.py`, `no_oracle.py` | one module per oracle kind, including refusal reasons |
 | `2_/bin/off_profile.py` | sets aside candidates outside the target profile |
 | `2_/bin/control_ask.py` | the control-only call for a reported pair |
 | `2_/bin/trim_prompt.py` | shortens a prompt that was cut by a limit |
 | `2_/bin/provenance.py` | the S2 builder stamp |
 | `2_/bin/build_kernel.sh` | builds a sanitizer kernel (kasan, kcsan, kmsan) from the declaration |
 | `2_/bin/preflight_build.sh` | the static check on the first answer before the rest are started |
-| `2_/agents/gen/AGENTS.md` | the harness-and-seed role: identities, overlap, oracles, mutation strategy |
-| `2_/agents/control/AGENTS.md` | writing one control variant |
+| `2_/agents/gen/AGENTS.md` | the harness-and-seed role: identities, overlap, oracles, exact request sequence |
+| `2_/agents/control/AGENTS.md` | writing one control execution |
 | `2_/schemas/gen.json`, `control.json` | the output contracts |
 | `2_/xdr/field_roles.json` | the role of every field: who fills it, what it means, what may be shaken |
 | `2_/xdr/*.x` | the protocol definitions (third-party IETF text, kept verbatim) |
@@ -547,15 +556,16 @@ Paths are relative to the repository root. `0_` is
 | `3_/bin/run_harness.py` | sends the harness: identities, connections, overlap, repeat blocks, callbacks, the transcript |
 | `3_/bin/gcov_calls.py` | per-function and per-line call counts from the collected gcov |
 | `3_/bin/retry_prompt.py` | the feedback prompt that sends a candidate back to S2 |
+| `3_/bin/s3_order.py`, `s3_judge.py` | order/line verdict, failure bundle, and cited retry/discard validation |
+| `3_/agents/judge/AGENTS.md`, `schemas/judge.json` | the S3 judge role and strict output contract |
 | `3_/bin/provenance.py` | the runner stamp |
 
 ### S4 - fuzzing and judgement
 
 | file | role |
 |---|---|
-| `4_/bin/fuzz.sh` | the stage driver: variants, baseline, sending, observing, classifying, the verdict |
-| `4_/bin/mutate.py` | the variant generator |
-| `4_/bin/observe.sh` | attaches and reads the observations for one variant |
+| `4_/bin/fuzz.sh` | the stage driver: exact-seed executions, baseline, observing, classifying, the verdict |
+| `4_/bin/observe.sh` | attaches and reads observations for one execution |
 | `4_/bin/oracle.py` | classifies the kernel's reports into target, in-scope and out |
 | `4_/bin/leak_slab.sh`, `leak_kmemleak.sh` | the two leak runners |
 | `4_/bin/crash_confirm.sh` | confirms "the server died" by machine |
@@ -579,7 +589,7 @@ declaration and that kernel has to be rebuilt.
 | kernel | instrumentation | what it is for | oracles it carries |
 |---|---|---|---|
 | gcov | GCOV_PROFILE_ALL | S0's measured gates and S3's reach measurement | none |
-| kasan | KASAN (+ kmemleak, fault injection) | memory errors | sanitizer (KASAN, UBSAN, warnings), leak, inject |
+| kasan | KASAN (+ kmemleak) | memory errors | sanitizer (KASAN, UBSAN, warnings), leak |
 | kcsan | KCSAN | data races | sanitizer (KCSAN, warnings) |
 | kmsan | KMSAN | uninitialised memory | sanitizer (KMSAN) |
 
@@ -589,7 +599,7 @@ user and ssh options, the export path, the fixture files with their modes and
 xattrs, the authentication flavour and default caller name, how a file
 handle is obtained, the per-kernel guests (ports, MACs, memory, trials, the
 sanitizer prefixes that route to it, the lab phase), the capabilities (is
-there a callback listener, is fault injection available, are different hosts
+there a callback listener, are different hosts
 distinguishable by address), the oracle policy (which kinds this round
 collects), and the server concurrency facts a race harness needs.
 
@@ -605,8 +615,8 @@ order is the design:
 3. `vm/run-lab.sh up <kernel>`
 4. `vm/fixture.sh <kernel>` - without the declared fixture every pair stops
    at the fixture check
-5. `0_/bin/lab_evidence.sh <kernel>` - that kernel's slab caches and
-   fault-injection list, which the oracles compare against
+5. `0_/bin/lab_evidence.sh <kernel>` - that kernel's slab caches, which the
+   oracles compare against
 6. `probes/profile_facts.sh <kernel>` for the gcov lab - without it every
    profile decision comes back as "needs checking"
 7. `4_/bin/labcheck.sh <kernel> <runner>` - the positive control, without
@@ -641,7 +651,7 @@ writes that into every artefact it produces:
 | S1 `builder_id` | the assembler, the prompts, the schemas, the agent files, the contracts | that two rounds' records were asked the same way |
 | S2 `builder_id` | the prompt writer, the builders, the encoder, the schema, the agent file | that a harness can be rebuilt from the same answer |
 | S3 runner stamp | `measure.sh`, `run_harness.py`, `gcov_calls.py`, `gate.sh` | that a reach measurement is not read as current after the runner changed |
-| S4 builder stamp | `fuzz.sh`, `mutate.py`, `oracle.py`, the runners | that a verdict says which code produced it |
+| S4 builder stamp | `fuzz.sh`, `oracle.py`, the runners | that a verdict says which code produced it |
 | `lab_version` | `lab.json`, with its `_` documentation keys stripped | that a verdict says which lab declaration it was measured under |
 | `table_version` | the generated wire-format tables (`out/xdr/*.json`) | that a harness and a verdict say which encoding they used |
 | `tools_version` | the tool files of S0 and S1 themselves (the query files, the graph builder, the surface and verify scripts) | that an extraction and a bundle say which analysis code produced them |

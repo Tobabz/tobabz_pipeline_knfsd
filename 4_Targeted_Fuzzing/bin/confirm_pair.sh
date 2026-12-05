@@ -38,7 +38,8 @@ cid, kern = sys.argv[1], sys.argv[2]
 R = pathlib.Path(os.environ["R"])
 p = R / f"4_fuzz/fuzz/{cid}.{kern}.afile_confirm.json"
 if p.is_file():
-    s = (json.loads(p.read_text()).get("source_mutation") or "").rstrip("/")
+    d = json.loads(p.read_text())
+    s = (d.get("source_execution") or d.get("source_mutation") or "").rstrip("/")
     if s and s.split("/")[-1].isdigit():
         print(s.split("/")[-1]); raise SystemExit
 a = R / f"4_fuzz/fuzz/dmesg/{cid}.{kern}.assert.jsonl"
@@ -63,12 +64,12 @@ print(-1)
 PY
 )
 if [ "${HN:--1}" -lt 0 ]; then
-  echo "   (the number of the variant that hit is not in the record - it is a slab signal. Variant 0 is used as the trigger)"
-  HN=0
+  echo "   (the execution that hit is not in the record - it is a slab signal. The first seed execution is used as the trigger)"
+  HN=1
 fi
 MUT="$R/4_fuzz/mut/$CID.$K/$HN"
-echo "-- $CID x $K - the variant that hit, $HN ($MUT)"
-[ -d "$MUT" ] || { echo "there is no such variant directory - it cannot be confirmed"; exit 2; }
+echo "-- $CID x $K - the seed execution that hit, $HN ($MUT)"
+[ -d "$MUT" ] || { echo "there is no such execution directory - it cannot be confirmed"; exit 2; }
 export PATH="$HOME/.local/bin:$PATH"
 
 SAN_ONLY=$(R="$R" python3 - "$CID" "$K" <<'PY'
@@ -86,8 +87,8 @@ print(1 if tr and all((r.get("oracle_kind") or "sanitizer") == "sanitizer"
 PY
 )
 if [ "$SAN_ONLY" = 1 ]; then
-  CONFIRM_ORDER="${CONFIRM_ORDER:-no traffic->alone(the harness before the mutation)->trigger}"
-  echo " (a sanitizer pair - the control before the mutation is the alone field. It does not decide confirmed:"
+  CONFIRM_ORDER="${CONFIRM_ORDER:-no traffic->alone(the exact-seed harness)->trigger}"
+  echo " (a sanitizer pair - the exact-seed harness is the alone field. It does not decide confirmed:"
 fi
 export SAN_ONLY
 

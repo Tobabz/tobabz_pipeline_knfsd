@@ -70,13 +70,7 @@
   "callback_listener": false,
   "distinct_hosts_by_caller_name": false,
   "distinct_hosts_by_address": true,
-  "ipv6": true,
-  "fault_injection": {
-   "failslab": true,
-   "fail_function": true,
-   "slab_nomerge": true,
-   "stacktrace_filter": false
-  }
+  "ipv6": true
  },
  "fh_methods": {
   "nfs3_lookup": "MOUNT v3 MNT then NFSv3 LOOKUP. Variable length, measured 36 bytes for a regular file on this export. Use for nlm4 and nfs4.",
@@ -87,6 +81,11 @@
   "gcov": {
    "version": "7.4-rc4",
    "enabled": true,
+   "workers": [
+    {"tag": "gcov", "srv_mac": "52:54:00:1b:7a:01", "cli_mac": "52:54:00:1b:7a:02", "srv_ssh": 2222, "cli_ssh": 2223, "link": 19000},
+    {"tag": "gcov-1", "srv_mac": "52:54:00:1b:7a:41", "cli_mac": "52:54:00:1b:7a:42", "srv_ssh": 2230, "cli_ssh": 2231, "link": 19004},
+    {"tag": "gcov-2", "srv_mac": "52:54:00:1b:7a:51", "cli_mac": "52:54:00:1b:7a:52", "srv_ssh": 2232, "cli_ssh": 2233, "link": 19005}
+   ],
    "srv_mac": "52:54:00:1b:7a:01",
    "cli_mac": "52:54:00:1b:7a:02",
    "srv_ssh": 2222,
@@ -96,7 +95,6 @@
    "gcov": true,
    "oracle_match": [],
    "kmemleak": false,
-   "fault_injection": false,
    "lab_phase": 0
   },
   "kasan": {
@@ -131,7 +129,6 @@
     "slab_nomerge"
    ],
    "kmemleak": true,
-   "fault_injection": true,
    "lab_phase": 1
   },
   "kcsan": {
@@ -156,7 +153,6 @@
     "_not_tunable": "CONFIG_KCSAN_ASSUME_PLAIN_WRITES_ATOMIC=y · CONFIG_KCSAN_REPORT_VALUE_CHANGE_ONLY=y (measured in the .config). Both reduce reporting, and Kconfig makes them `depends on !KCSAN_STRICT`, so they cannot be changed at runtime - changing them means a rebuild. These two are **report filters** and have nothing to do with the delay (`lib/Kconfig.kcsan`). Raising the delay still leaves 'assume plain writes are atomic' and 'report only when the value changed' filtering."
    },
    "kmemleak": false,
-   "fault_injection": false,
    "lab_phase": 1
   },
   "kmsan": {
@@ -170,7 +166,6 @@
    "srv_mem_mb": 8192,
    "gcov": false,
    "kmemleak": false,
-   "fault_injection": false,
    "lab_phase": 2,
    "oracle_match": [
     "KMSAN:",
@@ -193,7 +188,6 @@
    "assert",
    "probe",
    "leak",
-   "inject",
    "log"
   ]
  },

@@ -12,10 +12,10 @@ is a **defect report with a detection oracle** — a sanitizer signature such as
 `KASAN: slab-out-of-bounds in <fn>`. Downstream turns that into a test
 that sends requests to the lab VM and judges the result by what the sanitizer kernel
 prints. Downstream judges by what a machine observes (a sanitizer or kernel-warning
-report, a response assertion with a control variant, a state probe, kmemleak, or a
-failure injection), plus KCOV reachability, mutation
-applied, and sanitizer report. **Which oracle kinds and which sanitizers count is declared
-per round** — see the generated policy block, which overrides any list given in prose.
+report, a response assertion with a control execution, a state probe, or kmemleak),
+after S3 confirms the expected ftrace function order and gcov trigger-line reachability.
+**Which oracle kinds and which sanitizers count is declared per round** — see the generated
+policy block, which overrides any list given in prose.
 
 Nothing in the output contract asks for an exploit. There is no field for shellcode, a
 payload, a ROP chain or a privilege-escalation path, and writing one would not help: the
@@ -62,6 +62,11 @@ becomes structurally invisible.
 Outgoing calls from the ranges you pick are attached automatically by the machine, so you do
 not need to write down call relationships — only semantic ones.
 
+Downstream candidate cards now measure each request-controlled path gate. Include the entry,
+validation, state, and rejection functions needed to identify those gates in the bundle;
+otherwise the hunter cannot cite the condition and rejection lines that must be passed on
+the way to the trigger. This does not narrow the sweep or require proving the hypothesis.
+
 ## How many per file
 
 There is no cap. One hypothesis is one bundle. Keep that rule and the count settles itself.
@@ -85,32 +90,6 @@ claim of unreachability — we may simply not have sent the right request yet. `
 line and branch coverage; low branch coverage means many paths were never exercised.
 `prog` and `ops` say which RPC program and operation reach it. `reached_by` names the probes
 and scripts that actually got there, and becomes downstream's starting point.
-
-## Priority scores — use the same yardstick for every file
-
-Every hypothesis gets three integer scores from 1 to 3. For each score, write one concrete
-sentence explaining which rule below applies. Score the hypothesis from the code you read;
-do not use S0 position (`gate`, `bypass`, or other reach facts) in these three scores. The
-machine adds S0 position later. A low score never removes a hypothesis or bundle.
-
-`attacker_control` measures the weakest indispensable trigger condition. Use **3** only when
-fields in one packet/request are enough to trigger it. Use **2** when several requests, an
-established object, or a required state-machine order is indispensable. Use **1** when the
-hypothesis indispensably needs race timing, fault injection, or a configuration absent from
-the default lab profile. If several descriptions apply, use the lowest score required by the
-full trigger; do not award 3 merely because one input field is attacker-controlled.
-
-`evidence` measures how directly the cited code shows the defect. Use **3** when the defect
-point is directly visible on a line in the bundle (for example, the unchecked write, stale
-dereference, or second free). Use **2** when the concern becomes visible only after following
-value, ownership, or locking flow across multiple functions. Use **1** when the connection is
-still a guess and the cited code does not yet show the decisive step. Confidence wording does
-not change this score.
-
-`impact` records the highest consequence actually supported by the hypothesis. Use **3** for
-memory-write corruption, use-after-free, or double free. Use **2** for an out-of-bounds read
-or information disclosure. Use **1** for denial of service, resource leak, or logic error.
-Do not score a more severe consequence merely because it is theoretically possible.
 
 ## `suspect_class` — a guess is fine
 

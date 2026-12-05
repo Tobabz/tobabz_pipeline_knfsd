@@ -43,7 +43,7 @@ def gen_lines(g, label):
     for i, st in enumerate(g.get("steps") or []):
         args = {x["path"]: x["value"] for x in st.get("args") or []}
         A(f"steps[{i}] as={st.get('as')} conn={st.get('conn')} "
-          f"expect={st.get('expect')} overlap={st.get('overlap') or ''} "
+          f"expect_reply={st.get('expect_reply')} overlap={st.get('overlap') or ''} "
           f"repeat={st.get('repeat') or 1} "
           f"args={json.dumps(args, ensure_ascii=False)}")
     for i, st in enumerate(g.get("teardown") or []):
@@ -70,7 +70,7 @@ def obs_lines(run, reach):
         if (s.get("repeat") or 1) > 1:
             extra = f"  the expected status {s.get('n_match')}/{s['repeat']} times"
         A(f"steps[{s['i']}] {s['proc']} as={s['as']} → {got}  "
-          f"expected {s.get('expect')}  {mark}{extra}")
+          f"expected {s.get('expect_reply')}  {mark}{extra}")
         if s.get("anomalies"):
             A(f"    statuses that disagreed: {s['anomalies']}")
         for row in (s.get("ops_statuses") or [])[:3]:
@@ -136,7 +136,7 @@ Give it again. The rules are as they were at the start, with the following added
     another order that reaches that function (only a procedure from the table above). Keep the functions that were reached.
   Otherwise fix only what disagrees with the observation. Leave what was right as it is.
   **Do not give an answer you have already given.** Every previous attempt is written above, with its result.
-  Tell apart whether it was `expect` that was wrong or the identity, connection or value.
+  Tell apart whether it was `expect_reply` that was wrong or the identity, connection or value.
 
   **Do not change the arguments of an oracle step (`oracle_steps`).** That step's response is what the oracle
   judges and it is already left out of the path check. Even if it looks as though it was caught there, that is
@@ -206,7 +206,7 @@ def diag_lines(cid):
     for s in d.get("s4") or []:
         L.append("")
         L.append(f"S4 {s.get('kernel')}: {s.get('verdict')} - of the "
-                 f"{s.get('mutations_run')} variants run, {s.get('drove_path')} drove the path"
+                 f"{s.get('executions_run')} executions, {s.get('drove_path')} drove the path"
                  + (" · the budget was used up" if s.get("time_budget_hit") else ""))
     return L
 
@@ -217,6 +217,8 @@ def main(argv):
     ap.add_argument("--attempt", type=int, default=None)
     ap.add_argument("--prompt", default=None)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--judge", default=None,
+                    help="machine-checked S3 judge decision with concrete retry instructions")
     a = ap.parse_args(argv[1:])
     cid = a.cand_id
     base = pathlib.Path(a.prompt or GEN / "out/gen_prompts" / f"{cid}.md")
@@ -287,6 +289,17 @@ def main(argv):
     L.append("")
     L.append("## What to fix")
     L.append(RULES)
+    if a.judge:
+        j = json.loads(pathlib.Path(a.judge).read_text())
+        ans = j.get("answer") or {}
+        L += ["", "## Machine-checked S3 judge instruction", "",
+              str(j.get("instruction") or ans.get("instruction") or ""), "",
+              "The actionable gate change is:", "```json",
+              json.dumps(ans.get("retry") or {}, ensure_ascii=False, indent=1), "```"]
+        if (ans.get("expected_order") or {}).get("change"):
+            L += ["", "The judge cited source for this corrected `expected_order`:", "",
+                  "```json", json.dumps(ans["expected_order"], ensure_ascii=False, indent=1), "```"]
+        L += ["", "The immutable trigger_point must remain byte-for-byte unchanged."]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(L) + "\n")
     print(f"-> {out}  ({out.stat().st_size} bytes, {len(att)} attempts"

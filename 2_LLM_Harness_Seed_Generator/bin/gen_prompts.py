@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lab as LABJSON
 import seed as S
 import off_profile as OFFPROF
-import inject_oracle as INJECTO
 import probe_oracle as PROBEO
+import harness_language as HLANG
 import xdr
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -21,10 +21,6 @@ LAB = LABJSON.flat()
 
 CALLBACK_PROGS = set()
 CB_ALIAS = {"nlm-cb1": "nlm1", "nlm-cb3": "nlm3", "nlm-cb4": "nlm4"}
-
-ALLOC_PRECOND = re.compile(
-    r"allocation fails|allocation failure|fails to allocate|credential "
-    r"allocation|rpc_create|memory pressure|under memory|\bENOMEM\b", re.I)
 
 CB_REPLY_PROC = re.compile(r"repl(?:y|ies)|\bRES\b|_RES|callback", re.I)
 
@@ -205,7 +201,7 @@ def callback_steps(T, R, keys):
         "  3. `{\"action\": \"await_callback\", \"conn\": \"cb\", "
         "\"timeout_s\": 25, \"cb_reply\": {...}}` - it receives one and answers.",
         "",
-        "**Declare the answer** with `cb_reply` (lifting it into a seed field lets the mutator shake it):",
+        "**Declare the answer** with `cb_reply` (lifting it into a seed field makes it reproducible):",
         "",
         "  · `status` - the status of the whole CB_COMPOUND (`NFS4_OK` by default)",
         "  · `op_status` - the status of the op result (say `NFS4ERR_DELAY`)",
@@ -289,9 +285,9 @@ def field_table(T, R, procs):
         except Exception:
             status = None
         if status:
-            out.append(f"  {key}   the values expect can take: " + ", ".join(sorted(status)))
+            out.append(f"  {key}   the values expect_reply can take: " + ", ".join(sorted(status)))
         else:
-            out.append(f"  {key}   (it returns no status - do not set expect)")
+            out.append(f"  {key}   (it returns no status - set expect_reply to an empty string)")
         note = T.shared_note(prog)
         if note:
             out.append(f"    the procedure table of {prog}: {note}")
@@ -317,6 +313,7 @@ def field_table(T, R, procs):
 
 def prompt(rec, T, R):
     h = rec["hypothesis"]
+    card = rec.get("card") or {}
     trig = [s for s in (h.get("trigger") or []) if s.get("how") == "rpc"]
     used = {f"{s.get('prog')}:{s.get('proc')}" for s in trig}
     available = sorted((R.get("teardown_ok") or {}).get("procs") or [])
@@ -328,6 +325,17 @@ def prompt(rec, T, R):
     A(f"cand_id: {rec['cand_id']}")
     A(f"class: {h.get('class')}")
     A(f"location: {json.dumps(h.get('location'), ensure_ascii=False)}")
+    if card:
+        _tp = dict(card.get("trigger_point") or {})
+        _tp["function"] = (card.get("location") or {}).get("function")
+        A(f"trigger_point (immutable): {json.dumps(_tp, ensure_ascii=False)}")
+        A(f"entry: {json.dumps(card.get('entry'), ensure_ascii=False)}")
+        A(f"path_gates (one-based numbers, immutable): {json.dumps(card.get('path_gates'), ensure_ascii=False)}")
+        A(f"request_sketch: {json.dumps(card.get('request_sketch'), ensure_ascii=False)}")
+        A(f"condition_values: {json.dumps(card.get('condition_values'), ensure_ascii=False)}")
+        A(f"concurrency: {json.dumps(card.get('concurrency'), ensure_ascii=False)}")
+        A(f"assumptions: {json.dumps(card.get('assumptions'), ensure_ascii=False)}")
+        A(f"preconditions with setup/check: {json.dumps(card.get('preconditions'), ensure_ascii=False)}")
     A(f"rank: {rec.get('rank')}")
     _f = rec.get("fact") or {}
     A(f"gate: {_f.get('gate')}  ({_f.get('gate_src')})"
@@ -339,19 +347,9 @@ def prompt(rec, T, R):
     A("")
     A("preconditions:")
     for p in h.get("preconditions") or []:
-        A(f"  - silent={p.get('silent')}  {p.get('what')}")
+        A(f"  - {p.get('state') or p.get('what')}")
         if p.get("why"):
             A(f"      why: {p['why']}")
-    if any(ALLOC_PRECOND.search(f"{x.get('what') or ''} {x.get('why') or ''}")
-           for x in h.get("preconditions") or []):
-        A("  ^ **there is a premise that an allocation or a credential acquisition has to fail.** That cannot")
-        A("    be made with a request - write `oracle.kind` as `inject` and put the **dedicated")
-        A("    slab cache** of that allocation in `inject.target` (the \"slab caches of the lab\" list above,")
-        A("    with `inject.error` 0). An allocation with no dedicated cache (the shared kmalloc-*) becomes a global")
-        A("    failure and kills the server, so the machine refuses it - then write in `notes` that the premise")
-        A("    cannot be made in this lab. **With only a sanitizer oracle written,")
-        A(" that error path does not run one line** - with no sanitizer report and no")
-        A("    assertion there is nothing to judge.")
     A("")
     A("teardown (prose):")
     A(f"  {h.get('teardown')}")
@@ -364,10 +362,9 @@ def prompt(rec, T, R):
         A("  (this oracle is **a default attached by class** - the oracle field of the S1")
         A("   record was empty. You decide it in `oracle` below)")
     A("")
-    A("## The steps (the path the record wrote - it can be changed)")
-    A("this is the record's trigger. As long as it reaches the same target function, **the procedures and")
-    A("the make-up of the steps can be changed** - if you know a better path, take it. What changed stays in")
-    A("the harness, and if it misses, S3's reach measurement catches it.")
+    A("## The steps (encode the S1 card exactly)")
+    A("The procedure, request order, condition values, and trigger_point belong to S1. Translate")
+    A("them to wire fields; do not replace them with an easier path or exploratory values.")
     for i, s in enumerate(trig):
         A(f"steps[{i}]  how={s.get('how')}  prog={s.get('prog')}  proc={s.get('proc')}")
         if str(s.get("prog") or "").startswith("nfs4") and \
@@ -452,29 +449,6 @@ def prompt(rec, T, R):
         A("  " + " · ".join(_sl))
         A("  the object count is the active objects in `/proc/slabinfo`, read **before and after** the run")
         A("  (`slab.before` · `slab.after` · `slab.delta`).")
-    try:
-        _ij = INJECTO.allow_list(os.environ.get("KERNEL", "kasan"))
-    except Exception:
-        _ij = []
-    if _ij:
-        _near = [f for f in _ij if f.startswith(("nfs", "svc", "rpc", "xdr", "lockd",
-                                                 "nlm", "vfs", "file", "lock"))]
-        A("")
-        A("## The fault injection points of the lab (functions that can go in an inject's `target`)")
-        A(f"  {len(_ij)} in all - the list is "
-          f"`0_Pipeline_Preparation/evidence/error_inject."
-          f"{os.environ.get('KERNEL', 'kasan')}.txt` (a machine compares against it).")
-        _sys = tuple(("__x64_sys_", "__ia32_sys_", "__ia32_compat_sys_",
-                      "__x64_compat_sys_", "__se_sys_", "__do_sys_"))
-        _gen = [f for f in _ij if f not in _near and not f.startswith(_sys)]
-        _nsys = len(_ij) - len(_near) - len(_gen)
-        if _near:
-            A("  on our surface: " + " · ".join(_near[:30]))
-        A("  general paths: " + (" · ".join(_gen[:24]) if _gen else "none"))
-        A(f"  the other {_nsys} are system call entries (`__x64_sys_*` and the like) - **not our"
-          f" paths.** nfsd runs in a kernel thread.")
-        A("  given a slab cache name, **failslab** fails that cache only")
-        A("  (the \"slab caches of the lab\" list above).")
     A("")
     A("## The lab")
     A(f"  server {LAB['server']} · export {LAB['export']} · target file {LAB['file']}")
@@ -569,23 +543,12 @@ def prompt(rec, T, R):
         A("       It is an NFS request for the same file, so an nfsd thread handles it,")
         A("       and that thread **really does run concurrently** with the lockd thread.")
         A("    (2) overlap with an rpciod callback completion - put a **blocking lock**")
-        A("       in front (block=true, expect NLM4_BLOCKED). When it is granted later the server")
+        A("       in front (block=true, expect_reply NLM4_BLOCKED). When it is granted later the server")
         A("       sends GRANT_MSG and that completion runs on rpciod.")
         A("       That window is set by the callback's soft timeout - there is no knob.")
         A("")
         A("  **Giving only NLM steps the same overlap does not overlap them.** Only the transfer")
         A("  overlaps and the handling is serial. Given that way, S4 does not shake that candidate.")
-        A("")
-        A("  And **`repeat` alone does not widen the window.** `repeat` repeats that")
-        A("  step only, so if the step that builds the state (a LOCK and so on) is outside it,")
-        A(" **from the second round on there is nothing to race with** - the step that")
-        A("  builds the state runs once and every repeat after it has nothing to act on.")
-        A("")
-        A("  That is what `repeat_blocks` is for - it repeats **from the step that builds the state")
-        A("  through the race** as one block.")
-        A("")
-        A("    {from: 0, to: 2, times: 20, why: \"steps[0] makes the lock and\"")
-        A("     \" steps[1..2] race with it\"}")
         A("")
         A(" **The limit on `times` and `repeat` is 256.** Without a limit one candidate")
         A("  takes the round's whole budget, and the transcript grows into thousands of")
@@ -617,31 +580,28 @@ def prompt(rec, T, R):
       "(measured) - turning on the `sunrpc.{nfsd,nfs,rpc,nlm}_debug` mask prints the `dprintk` of the "
       "decode, state transition and error sites into dmesg.")
     A("  `oracle.kind: \"log\"` · `match`: a regex for a line that fires **only on that trigger** · "
-      "`debug`: the modules to turn on (**narrowly**, from nfsd · nfs · rpc · nlm) · `control`: the normal-value variant.")
+      "`debug`: the modules to turn on (**narrowly**, from nfsd · nfs · rpc · nlm) · `control`: the normal-value request.")
     A("  the verdict is made with the control - it is a report only when it fires under the trigger "
       "and **does not fire under the control**. If both fire, this input is not the cause.")
     A("  turning the mask on widely floods the log and shakes the verdict (the limit is 20,000 lines).")
     A("")
-    A("## The time axis - this is how timing and concurrency are written")
+    A("## Timers and concurrency in the exact request")
     A("")
-    A("if a race, an expiry or GC is the premise, **there is a place to write time.** S4 shakes this axis:")
+    A("If an expiry or GC is the premise, wait for the real protocol timer:")
     A("  · an `action: \"wait\"` step - its `repeat` is **in seconds** (it stops right there). "
       "Put it where a timer, an expiry, grace or GC is waited for.")
     A("  · an `action: \"open\"` step - its `repeat` is **the number of connections to open** "
       "(name, name#2, ...). Write it this way if concurrent connections are needed.")
     A("  · the same `overlap` name on the two steps to overlap + **different `conn`s** - that group is "
       "encoded together and sent at the same time.")
-    A("  · `repeat_blocks` - repeats from the step that builds the state through the race as one block "
-      "2-256 times (it opens the window several times).")
-    A("  pointing at that step with `kind: \"repeat\"` in `mutation.axes` has S4 "
-      "shake the value. Even unwritten, S4 shakes the wait and open steps and the overlap window itself.")
+    A("  · `repeat_blocks` is only for a card that explicitly requires the same stateful block more than once.")
     A("")
     A("## Common refusals (read these first - like this it does not get into the measurement)")
     A("")
-    A("1. **If the premise is a race, write what overlaps.** If the class is concurrency, or the premise "
+    A("1. **If the S1 card names a race, reproduce exactly its two entry requests.** If the class is concurrency, or the premise "
       "says concurrent, race, another thread or in-flight, **one of** `contend`, "
       "`repeat_blocks` or the same `overlap` on two steps **has to be there**. "
-      "With all three empty the steps run one after another and no race window opens.")
+       "With all three empty the steps run one after another. Do not widen the window or add waits that the card did not request.")
     A("2. **Only what clears state goes in teardown.** Anything outside the \"procedures that can be "
       "used in teardown\" list above is refused - for NFSv4 only a **clearing op** like "
       "OP_CLOSE·OP_DELEGRETURN·OP_LOCKU·OP_FREE_STATEID·OP_DESTROY_SESSION·"
@@ -652,22 +612,30 @@ def prompt(rec, T, R):
       "to send.")
     A("5. **Write `prog`, `proc` and `as` on every step.** If the record left that place empty, "
       "**you** pick.")
-    A("6. **`mutation.axes` has to be a seed field of that step** - a COMPOUND head "
-      "field or a field taken from the response (role=server_state) cannot be shaken.")
-    A("7. **A byte field or slot value is hex of even length** - like `\"41414141\"`. "
+    A("6. **A byte field or slot value is hex of even length** - like `\"41414141\"`. "
       "An odd length is refused (one character is half a byte).")
     A("")
     A("## What to give")
     A("")
     A("**`oracle.kind: \"none\"` is the last resort.** To pick it, write "
-      "**one line each** on why it does not work in the five fields of "
-      "`oracle.no_oracle_why` (sanitizer · assert · probe · leak · inject). An empty one has the static check refuse it.")
-    A("a machine compares those reasons with **the measured lab facts written above** - the injection point list · "
+      "**one line each** on why it does not work in the enabled fields of "
+      "`oracle.no_oracle_why` (sanitizer · assert · probe · leak). An empty one has the static check refuse it.")
+    A("a machine compares those reasons with **the measured lab facts written above** - "
       "the slab caches · kmemleak being on · which sanitizer the lab has on · the response fields of this procedure. "
       "A 'there is none' that disagrees with a fact is asked again with that fact attached. Reasoning is not questioned.")
     A("")
     A("""One JSON object. The schema is schemas/gen.json.
 
+  trigger_point  copy the S1 card's `file`, `line`, `condition`, `quote`, and location `function` exactly. It is immutable.
+  expected_order the function order from the remote entry through the trigger-point function.
+             First copy the S1 path array exactly; verify it is a subsequence of the final array.
+             Add an intermediate function only when the
+             source proves it belongs between its neighbours. Do not remove or reorder a card function.
+             Always give `{path: [...], path_a: [...], path_b: [...]}`. For an ordinary card fill
+             `path` and leave `path_a`/`path_b` empty. For a concurrency card leave `path` empty and
+             fill `path_a` and `path_b` from its two declared paths.
+             Whether a function is traceable is decided later from the running gcov kernel; do not omit
+             an inline or static function here.
   identity   the identity declarations. `name` is what the `as` of steps refers to.
              caller_name · src(in_export | in_export2 | out_of_export) · port(privileged |
              unprivileged). If the record names an unprivileged source port as the attacker
@@ -675,17 +643,27 @@ def prompt(rec, T, R):
              preconditions asking for "the same remote address" means one identity.
   slots      the identity slot names. A role=identity_slot field refers to one as '$name'.
              If the record wants different owners, declare that many slots.
-  steps      prog · proc · as · conn · expect · overlap · repeat · args on each step.
-             prog · proc are the RPC that step sends. To keep the "steps" above as they are,
-             write them as they are (an empty string also means "as the record has it"), and **another
-             procedure, another count or another order that reaches the same target function is allowed.**
-             When changing them, use only procedures from the "fields these steps use" table.
+  steps      prog · proc · as · conn · expect_reply · overlap · repeat · args on each step.
+             prog · proc are the RPC that step sends. Keep the S1 card's procedure and order;
+             an empty string means "as the record has it".
              overlap is the group name of steps sent at once (empty when none overlap).
              The same group must be on different conns and must share a repeat.
-             repeat is how many times that step is sent - 20-50 for a race, otherwise 1.
-             expect is the status the record's trigger prose names with "require X".
-             It must be one of the 'values expect can take' above. A procedure returning
-             no status gets an empty string for expect.
+             repeat is how many times that step belongs in one exact request plan; use 1 unless the card says otherwise.
+             A step covered by `repeat_blocks` must omit its own `repeat` key, even when the value would be 1.
+             expect_reply is the status the record's trigger prose names with "require X" and
+             the response state this step is meant to establish or verify. It is never prose: use exactly
+             one enum token from 'values expect_reply can take'. NULL/void uses an empty string regardless
+             of prose; an RPC-level rejection uses its exact RPC_* token. `passes` lists the one-based
+             path_gates numbers the step must pass. For every listed
+             gate, encode its controlled_by.field with a concrete value satisfying the same request_sketch step;
+             `gate_fields` maps that gate number to the concrete XDR seed path when S1 used a
+             semantic field name. RPC header controllers are step/runner fields: map program and
+             procedure to `prog` and `proc`; message type is always CALL; credential flavor maps to
+             step `auth` or `@harness.auth`. For a filled_by=harness controller use only
+             `@harness.fh`, `@harness.auth`, or `@harness.identity`. Header length,
+             record-marker/fragment length, GSS version/sequence, and credential length are recorded
+             as harness-language gaps; do not drop an otherwise encodable request for one of those
+             fields. An omitted encodable controller or missing encoded field is refused.
              args takes only filled_by=seed fields. A filled_by=harness field does not go in.
              If a premise says to use the same connection, make conn the same.
   auth       the **RPC credential** of this step. Empty is AUTH_SYS (what the lab's export uses).
@@ -694,9 +672,12 @@ def prompt(rec, T, R):
                          takes STARTTLS. The authentication layer sits **in front of** the service code
                gss_init  an **RPCSEC_GSS INIT** (RFC 2203) - it carries a token in the body
                          and enters the token-parsing path of svcauth_gss.
-                         The token is `gss_token` (hex); empty gives a short probe token
+                         The token is `gss_token` (even-length hex). If a gate controls the token it must
+                         be non-empty; the short empty probe is only for a card with no token gate
              tls and gss_init attach **only to the NULL procedure** (proc: "NULL").
   action     **a connection-action step.** It sends no RPC - empty is an ordinary step.
+             An S1 request_sketch RPC step must keep action empty; never replace a remote request with an action.
+             Use an action only when that same S1 step explicitly declares the action.
                open       opens a connection by that name (repeat N opens N together:
                           name · name#2 ...). prog picks the port
                close      closes it with a FIN
@@ -715,7 +696,7 @@ def prompt(rec, T, R):
                           - sending nothing until then is the input.
                           conn may be left empty. One run's total wait is capped at
                           120 seconds, so split it within that
-             An action step carries no proc, args, ops or expect.
+             An action step carries no proc, args or ops; expect_reply is empty.
              **The server carries state per connection** - an NFSv4.1 session is
              bound to the connection CREATE_SESSION went on, and lockd's nlm_host and nfsd's
              nfsd4_conn are cleaned up when it breaks. To write "used after it broke",
@@ -725,15 +706,14 @@ def prompt(rec, T, R):
              COMPOUND** - set the step's prog to `nfs4.x`, its proc to `COMPOUND` and
              put that op in `ops`. One step = one RPC still holds (a COMPOUND is
              one RPC). On a step of another procedure, put an **empty array**.
-             **The session and SEQUENCE are the harness's - write only the ops you shake.**
+             **The session and SEQUENCE are the harness's - write only the ops the card needs.**
              For 4.1 and 4.2 EXCHANGE_ID -> CREATE_SESSION -> SEQUENCE+RECLAIM_COMPLETE, and
              in 4.0, when an op needing a clientid like OPEN or LOCK is used, SETCLIENTID ->
              SETCLIENTID_CONFIRM, go in **front, by the builder.** If a 4.1+ COMPOUND's first op
              is not SEQUENCE, a SEQUENCE goes in front too. So steps[0] may simply say
              `ops=[OP_OPEN, OP_WRITE]`.
              **A missing field is filled with its type default too** (0 · an empty array · an empty string ·
-             a union's default arm). Write only what you shake - except that a field `mutation.axes`
-             points at must be in the seed (that place is not filled for you).
+             a union's default arm). Write the fields required by the S1 card.
              Written out, it is used **as written** (with CREATE_SESSION or SETCLIENTID already there
              the builder leaves it) - if making the session is the hypothesis, write it so:
                steps[0] COMPOUND ops=[OP_EXCHANGE_ID]
@@ -791,7 +771,7 @@ def prompt(rec, T, R):
                         "ops[1].length": 1, "ops[1].owner.clientid": 0,
                         "ops[1].owner.owner": "$owner_a"}
   oracle     **what this candidate is judged by.** kind · sanitizer · why · control.
-             ── **the control variant is required, whatever the kind**:
+             ── **the control request is required, whatever the kind**:
                 `control: {step?, why: why that is a normal value,
                            args:  [{path: "the field name", value: the normal value}, ...],
                            slots: [{name: "the slot", value: the normal value}, ...]}`
@@ -800,14 +780,12 @@ def prompt(rec, T, R):
                 The machine runs that seed once more to tell what fires only under the trigger.
                 **Do not drop the harness over the control** - if there is none, or it has
                 the same bytes as the trigger, **only the control is dropped** and the harness is taken.
-                Write it anyway: a pair with no control can be told only with 'the harness
-                before the mutation', and if the lab gives the same signature it **cannot be confirmed**. If
+                Write it anyway: a pair with no control cannot distinguish a trigger from
+                background behavior. If
                 it really cannot be declared, it is `control: {"cannot": "<why it cannot>"}`. Why it is required: when the harness itself
-                already produces the report, the 'harness before the mutation' control fires
-                every time, and then "what the mutation made" and "what fires whenever the
-                harness runs" **cannot be told apart.**
+                already produces the report, the trigger and background **cannot be told apart.**
              The oracle in the record above is a default and **you decide it.** Success is a
-             defect verified by a machine oracle - of the five kinds pick **the one that can
+             defect verified by a machine oracle - pick **one enabled kind that can
              really observe this defect**. Do not filter by the kind of defect.
                sanitizer  the kernel prints a report. Then pick the kernel in the
                           sanitizer field - a memory error (use after free · out of bounds ·
@@ -839,7 +817,7 @@ def prompt(rec, T, R):
                                        The path in field has to appear in the expression
                             spec       the basis - an RFC clause or the kernel code's intent
                                        (file:line). **Without it the static check refuses it**
-                            control    **the control variant** - the same harness with the trigger
+                            control    **the control request** - the same harness with the trigger
                                        value alone at a normal one:
                                        {step?, why: …,
                                         args: [{path, value}, …],
@@ -905,40 +883,14 @@ def prompt(rec, T, R):
                           (only the reference count leaking) is not leak but `probe`
                           - read the count, or judge by whether the object count of
                           `slab:<cache>` grows after repeats
-               inject     **it shows only with fault injection.** Set up with the kernel's
-                          knobs (fail_function · failslab). The fields:
-                            inject.target  the **function** to fail (only one in the
-                                   kernel's ALLOW_ERROR_INJECTION list -
-                                   the machine compares the list taken from the build and the lab
-                                   and refuses it when absent) or a **slab cache name**
-                                   **nfsd · sunrpc · lockd functions have no ALLOW_ERROR_INJECTION**
-                                   (measured in the kernel) - injection has to go through the failslab of a
-                                   cache's failslab or a general mm function from the
-                                   list above. An NFS function name the machine refuses
-                            inject.nth     which call to fail (from 1.
-                                   The machine moves it to the kernel knob - it fails
-                                   **once only** in that pair)
-                            inject.error   the return value (negative. -12=-ENOMEM ·
-                                   -5=-EIO · -28=-ENOSPC). 0 for a slab
-                            inject.step    the trigger step the injection has to happen at
-                            sanitizer      **what prints a report** after that failure
-                                   (KASAN by default - fault injection is on in
-                                   that kernel only)
-                            spec           **which recovery path** that failure breaks
-                            control - **with no injection**, the normal-value
-                                   seed. The injection is not set up on the control run, so
-                                   the control is "the same input · no injection"
-                          The report makes the verdict - the injection is a condition, and that
-                          pair is counted apart in RESULT as **"needs fault injection"**.
-                          **It is not set up on the control run** (the same input, no injection)
              **UBSAN is on in this lab's KASAN kernel** (measured .config:
              UBSAN_BOUNDS · ARRAY_BOUNDS · SHIFT · BOOL · ENUM, with UBSAN_TRAP
              off, so it prints a report instead of dying) - so that class can be used.
              But **no
              integer overflow check exists** (UBSAN_INTEGER_WRAP is `depends on BROKEN`)
              - judge a sign or overflow defect with **a response assertion or state observation**.
-             **kind=none means "none of the five kinds can see this defect", and
-             that candidate is held back and nobody shakes it** - then write in why **why each
+             **kind=none means "none of the enabled kinds can see this defect", and
+             that candidate is held back and not executed** - then write in why **why each
              kind does not work**. If you hesitate, it is not none.
   oracle_steps  **the step number the oracle judges** (from 0).
              If the record's oracle.match names one step's response, as in
@@ -956,7 +908,7 @@ def prompt(rec, T, R):
   contend    **the contending step.** Not the record's path but what is sent to overlap with it.
              When it is not a race candidate (class=concurrency, or the record says race or concurrently),
              it is an **empty array**.
-             prog · proc · as · conn · at · repeat · expect · args · why.
+             prog · proc · as · conn · at · repeat · expect_reply · args · why.
                at      which steps entry it overlaps (from 0). It goes as one group with that step
                conn    has to **differ** from that step's (one connection is ordered)
                repeat  has to **match** that step's (they go in step)
@@ -970,10 +922,12 @@ The rules:
   Use only field names from the table above. An invented one fails the check.
   An enum field has to be one of the values listed above.
   Always write a role=fixed field, even at its default. **The same holds for teardown's steps.**
-  The prog/proc/count/order of steps **may change** - what has to hold is reaching
-    the **target function** the record names; the procedure is the means. If the path the
-    record's trigger wrote cannot be done here, or a better one exists, change it and write
-    the reason in one line in mutation.why.
+  A union without a default arm is never optional: give both its discriminator and selected arm.
+  If the field table says array, its value is a JSON array even for one element; never use a scalar string.
+  A probe attach target is legal only if it appears in the prompt's attachable-symbol list. If the desired
+    name is absent, choose a listed traceable caller or tracepoint; do not emit the absent name.
+  Keep the S1 card's prog/proc/order and trigger point. If they cannot be encoded, let the
+    static builder refuse the answer; do not substitute a different trigger.
   Put in no explanation or comment. Give the JSON only.""")
     return "\n".join(L)
 
@@ -1002,6 +956,17 @@ def main(argv):
     _lab = LABJSON.load()
     for r in rows:
         h = r["hypothesis"]
+        _missing = HLANG.missing(r)
+        if _missing:
+            parked.append({
+                "cand_id": r["cand_id"], "class": h.get("class"),
+                "kernels_needed": [], "why": "harness_language_missing",
+                "rec": r, "missing": _missing,
+                "detail": "; ".join(x["why"] + " (" + x["detail"] + ")"
+                                      for x in _missing),
+                "oracle": r.get("oracle"),
+            })
+            continue
         _op = OFFPROF.classify(r, needs_check_dir=off_dir / "needs_check")
         if _op:
             OFFPROF.record(off_dir, r["cand_id"], r, _op, "s2")

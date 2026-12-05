@@ -21,9 +21,8 @@
 
 So **the scope recurses**, written once here and read by every consumer.
 
-There is one exception, `files`: a file's directory is taken as that
-directory only, because recursing into the directory of one listed file
-would pull in everything beside it.
+There are two exceptions. `files` names exact files, and `file_globs` uses
+POSIX path globs without turning their parent directory into scope.
 
 usage:
       scopelib.py gcov-dirs <PREP> <BUILD_TREE>   collection directories, one per line
@@ -47,12 +46,20 @@ def prefixes(prep):
     return tuple(d["dirs"]) + tuple(d["files"])
 
 
+def file_globs(prep):
+    return tuple(load(prep).get("file_globs") or ())
+
+
 def excludes(prep):
     return tuple(load(prep).get("exclude_dirs") or ())
 
 
-def in_scope(path, pref, prep=None):
-    if not path or not path.startswith(tuple(pref)):
+def in_scope(path, pref, prep=None, globs=()):
+    path = str(path or "").replace("\\", "/")
+    exact = False
+    if path:
+        exact = any(pathlib.PurePosixPath(path).match(g) for g in globs)
+    if not path or (not path.startswith(tuple(pref)) and not exact):
         return False
     if prep is not None and path.startswith(excludes(prep)):
         return False
@@ -60,7 +67,17 @@ def in_scope(path, pref, prep=None):
 
 
 def ok(prep, path):
-    return in_scope(path, prefixes(prep), prep)
+    return in_scope(path, prefixes(prep), prep, file_globs(prep))
+
+
+def matched_files(prep, tree):
+    d = load(prep)
+    root = pathlib.Path(tree)
+    out = [str(x).replace("\\", "/") for x in d.get("files") or ()
+           if (root / x).is_file()]
+    for pat in d.get("file_globs") or ():
+        out.extend(p.relative_to(root).as_posix() for p in root.glob(pat) if p.is_file())
+    return tuple(dict.fromkeys(sorted(out)))
 
 
 def gated_prefixes(prep):

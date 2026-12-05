@@ -46,6 +46,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cite
+import candidate_card
 import provenance
 
 CAND_RE = re.compile(r"^(?:[A-Za-z0-9]+-)?c\d+\.json$")
@@ -83,6 +84,14 @@ def now():
 
 def outputs(d):
     return [p for p in sorted(pathlib.Path(d).glob("*.json")) if p.name != "run.json"]
+
+
+def program_with_version(program, version):
+    prog = str(program or "")
+    ver = str(version or "")
+    if ver and ver not in prog and prog.lower() in ("nfs", "nlm", "nfsacl"):
+        prog = f"{prog}{ver}"
+    return prog
 
 
 
@@ -146,14 +155,18 @@ def fact_snapshot(rel, line, evidence=None):
 
 def dedup_key(fi):
     loc = fi.get("location") or {}
-    ds = fi.get("decode_site") or {}
+    tp = fi.get("trigger_point") or {}
     quotes = sorted((e.get("quote") or "").strip() for e in fi.get("evidence") or [])
     g = hashlib.sha1()
     for part in (
-        ds.get("fn") or "",
+        tp.get("file") or "",
+        str(tp.get("line") or ""),
         loc.get("file") or "",
-        fi.get("class") or "",
+        loc.get("class") or fi.get("class") or "",
         "\n".join(quotes),
+        json.dumps(fi.get("entry") or {}, sort_keys=True, ensure_ascii=False),
+        json.dumps(fi.get("path_gates") or [], sort_keys=True, ensure_ascii=False),
+        json.dumps(fi.get("request_sketch") or [], sort_keys=True, ensure_ascii=False),
     ):
         g.update(part.encode())
         g.update(b"\x00")
@@ -248,7 +261,7 @@ def check_cite(fi):
     return cite.check_msgs(ev)
 
 
-MACHINE_KINDS = ("cite", "map", "oracle", "scope")
+MACHINE_KINDS = ("cite", "map", "oracle", "scope", "card")
 
 
 def machine_failed_set(verdicts):
@@ -344,7 +357,7 @@ def check_in_scope(rec):
         pref = _m.prefixes(str(PREP))
     except Exception:
         return []
-    if f.startswith(tuple(pref)):
+    if _scope_ok(f):
         return []
     _ra = rec.get("_relocate_answer") or {}
     if _ra.get("answer") == "keep":
@@ -355,16 +368,16 @@ def check_in_scope(rec):
     for e in ((rec.get("hypothesis", rec).get("evidence")
                or rec.get("evidence") or [])):
         ef = str((e or {}).get("file") or "")
-        if ef.startswith(tuple(pref)):
+        if _scope_ok(ef):
             inside.append(f"{ef}:{(e or {}).get('line')}")
     _u = ((rec.get("fact") or {}).get("unit") or {}).get("file") or ""
-    if _u.startswith(tuple(pref)):
+    if _scope_ok(_u):
         inside.append(f"fact.unit {_u}")
     if inside:
-        return [f"note: the location {f} is outside the S0 scope while **its quotes and fact unit are inside** "
-                f"({' · '.join(inside[:3])}) - if the defect is the fault of an in-scope caller (calling "
-                f"an out-of-scope function with a wrong argument), `location` has to be written as "
-                f"**that caller**. It is not counted as out of scope"]
+        return [f"[out_of_s0_scope] the defect location {f} is outside the shared S0/S1/S2/S4 "
+                f"scope even though some supporting quotes are inside ({' · '.join(inside[:3])}). "
+                "A candidate belongs to the location it names; an in-scope caller must be named as "
+                "the location before it can pass"]
     return [f"[out_of_s0_scope] the location {f} is now outside the S0 scope and so are all its quotes "
             f"(the new scope: {', '.join(pref)}) - not thrown away, only moved in state"]
 
@@ -386,11 +399,11 @@ def inside_refs(rec, pref):
     for e in ((rec.get("hypothesis", rec).get("evidence")
                or rec.get("evidence") or [])):
         ef = str((e or {}).get("file") or "")
-        if pref and ef.startswith(pref):
+        if pref and _scope_ok(ef):
             out.append((ef, (e or {}).get("line"), "quote"))
     _u = ((rec.get("fact") or {}).get("unit") or {})
     _uf = str(_u.get("file") or "")
-    if pref and _uf.startswith(pref):
+    if pref and _scope_ok(_uf):
         out.append((_uf, _u.get("line"), "fact unit"))
     return out
 
@@ -760,6 +773,31 @@ class Pool:
         return cid, True
 
 
+def assert_round_writable(pool_path):
+    p = pathlib.Path(pool_path).resolve()
+    for parent in (p, *p.parents):
+        state_path = parent / "round.json"
+        if not state_path.is_file():
+            continue
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"cannot read round state {state_path}: {e}") from e
+        if state.get("state") == "done":
+            raise RuntimeError(
+                f"refusing to write completed round {parent}; use a separate rederive directory")
+        return
+
+
+
+
+def candidate_source_key(builder, bundle_id, agent, index, tag="", namespace=None):
+    if namespace is None:
+        namespace = os.environ.get("POOL_SRC_NAMESPACE", "").strip()
+    if "|" in namespace:
+        raise ValueError("POOL_SRC_NAMESPACE must not contain '|'")
+    scoped_bundle = f"{namespace}:{bundle_id}" if namespace else bundle_id
+    return f"{builder}|{scoped_bundle}|{agent}|{index}{tag}"
 
 
 def cmd_ingest(args):
@@ -774,6 +812,20 @@ def cmd_ingest(args):
             refused += 1
             continue
         run = provenance.read(rd) or {}
+        _review_root = pathlib.Path(rd).parent.parent / "card_review"
+        _review_rows = []
+        _review_path = _review_root / "review.jsonl"
+        if _review_path.is_file():
+            _review_rows = [json.loads(line) for line in
+                            _review_path.read_text(encoding="utf-8").splitlines()
+                            if line.strip()]
+        _repair_rows = {}
+        _repair_path = _review_root / "applied.jsonl"
+        if _repair_path.is_file():
+            _repair_rows = {(row.get("agent"), row.get("file")): row
+                            for row in [json.loads(line) for line in
+                                        _repair_path.read_text(encoding="utf-8").splitlines()
+                                        if line.strip()]}
         def _reuse_map(d):
             m = {}
             p = pathlib.Path(d) / "reuse.jsonl"
@@ -846,16 +898,30 @@ def cmd_ingest(args):
                     }
                 )
             for i, fi in enumerate(d.get("findings") or []):
+                card_review = candidate_card.review(fi)
+                original_review = next((row for row in _review_rows
+                                        if row.get("agent") == agent
+                                        and row.get("file") == f.name
+                                        and row.get("finding") == i), None)
+                if original_review:
+                    card_review["corrections"] = original_review.get("corrections") or []
+                    card_review["warnings"] = original_review.get("warnings") or []
+                    card_review["initial_errors"] = original_review.get("errors") or []
+                    repair = _repair_rows.get((agent, f.name)) or {}
+                    card_review["repair_attempted"] = bool(repair.get("attempted"))
+                    card_review["repair_succeeded"] = bool(repair.get("succeeded"))
                 _dn = pathlib.Path(rd).name
                 _tag = "" if _dn == agent else f"|{_dn}"
                 _ru = _reuse.get(f.name)
                 if _ru:
                     _odn = pathlib.Path(str(_ru.get("source_dir") or "")).name
                     _otag = "" if _odn == agent else f"|{_odn}"
-                    src_key = (f"{_ru.get('old_builder') or '?'}|"
-                               f"{_ru.get('bundle_old') or bid}|{agent}|{i}{_otag}")
+                    src_key = candidate_source_key(
+                        _ru.get("old_builder") or "?", _ru.get("bundle_old") or bid,
+                        agent, i, _otag)
                 else:
-                    src_key = f"{run.get('builder','?')}|{bid}|{agent}|{i}{_tag}"
+                    src_key = candidate_source_key(
+                        run.get("builder", "?"), bid, agent, i, _tag)
                 cid, is_new = pool.cand_id(src_key)
                 if not is_new:
                     dup += 1
@@ -884,6 +950,20 @@ def cmd_ingest(args):
                         loc = dict(loc, line=_ev["line"],
                                    line_fixed_from=_ev["line_fixed_from"])
                         break
+                entry = fi.get("entry") or {}
+                prog = program_with_version(entry.get("program"), entry.get("version"))
+                proc = entry.get("op") or entry.get("procedure")
+                trigger = []
+                for sk in fi.get("request_sketch") or []:
+                    sp = program_with_version(sk.get("program") or prog,
+                                              sk.get("version"))
+                    trigger.append({
+                        "what": sk.get("request") or f"request {sk.get('step')}",
+                        "how": "rpc", "prog": sp or None,
+                        "proc": sk.get("op") or sk.get("procedure"),
+                        "path": " -> ".join(entry.get("call_path") or []),
+                    })
+                obs = fi.get("expected_observation") or {}
                 rec = {
                     "cand_id": cid,
                     "dedup_key": dedup_key(fi),
@@ -903,10 +983,21 @@ def cmd_ingest(args):
                         loc.get("file"), loc.get("line") or 1, fi.get("evidence")
                     ),
                     "hypothesis": {
-                        "class": fi.get("class"),
+                        "class": loc.get("class") or fi.get("class"),
                         "out_of_class": fi.get("out_of_class"),
-                        "location": loc,
-                        "trigger": fi.get("trigger") or [],
+                        "location": {k: loc.get(k) for k in ("file", "line", "function")},
+                        "trigger_point": fi.get("trigger_point"),
+                        "entry": entry,
+                        "path_gates": fi.get("path_gates") or [],
+                        "request_sketch": fi.get("request_sketch") or [],
+                        "condition_values": fi.get("condition_values") or [],
+                        "concurrency": fi.get("concurrency"),
+                        "assumptions": fi.get("assumptions") or [],
+                        "trigger": (trigger or
+                                    ([{"what": "execute the candidate card request sketch",
+                                       "how": "rpc", "prog": prog or None,
+                                       "proc": proc, "path": " -> ".join(entry.get("call_path") or [])}]
+                                     if entry else fi.get("trigger") or [])),
                         "preconditions": fi.get("preconditions") or [],
                         "teardown": fi.get("teardown"),
                         "attacker_input": fi.get("attacker_input"),
@@ -921,7 +1012,10 @@ def cmd_ingest(args):
                         "confidence": fi.get("confidence"),
                         "confirms_lead": fi.get("confirms_lead"),
                     },
-                    "oracle": fi.get("oracle") or [],
+                    "card": fi,
+                    "card_review": card_review,
+                    "oracle": ([{"kind": obs.get("kind"), "match": obs.get("match") or ""}]
+                               if obs.get("kind") else fi.get("oracle") or []),
                     "evidence": fi.get("evidence") or [],
                 }
                 rec["rank"] = rank(rec)
@@ -1015,6 +1109,23 @@ def cmd_ingest(args):
                     rejected.append(
                         {"cand_id": cid, "kind": "scope", "why": hard4, "at": now()}
                     )
+                bad6 = candidate_card.validate(fi)
+                verdicts.append({
+                    "cand_id": cid, "kind": "card",
+                    "result": "pass" if not bad6 else "fail",
+                    "by": "machine", "at": now(), "evidence": bad6,
+                })
+                if bad6:
+                    rejected.append(
+                        {"cand_id": cid, "kind": "card", "why": bad6, "at": now()}
+                    )
+                for kind, rows in (("card_correction", card_review["corrections"]),
+                                   ("card_warning", card_review["warnings"])):
+                    if rows:
+                        verdicts.append({
+                            "cand_id": cid, "kind": kind, "result": "pass",
+                            "by": "machine", "at": now(), "evidence": rows,
+                        })
     pool.append("verdicts.jsonl", verdicts)
     pool.append("rejected.jsonl", rejected)
     pool.append("refuted.jsonl", refuted)
@@ -1082,6 +1193,27 @@ def cmd_recheck(args):
                      "by": "machine", "at": now(), "evidence": bad4})
         if hard4:
             rejected.append({"cand_id": cid, "kind": "scope", "why": hard4, "at": now()})
+        card_review = candidate_card.review(rec.get("card") or {})
+        prior_review = rec.get("card_review") or {}
+        for key in ("corrections", "warnings", "initial_errors",
+                    "repair_attempted", "repair_succeeded"):
+            if prior_review.get(key):
+                card_review[key] = prior_review[key]
+        rec["card_review"] = card_review
+        if card_review["corrections"] or "non_remote_premises" in (rec.get("card") or {}):
+            (pool.inbox / f"{cid}.json").write_text(
+                json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
+        bad6 = card_review["errors"]
+        rows.append({"cand_id": cid, "kind": "card",
+                     "result": "pass" if not bad6 else "fail",
+                     "by": "machine", "at": now(), "evidence": bad6})
+        if bad6:
+            rejected.append({"cand_id": cid, "kind": "card", "why": bad6, "at": now()})
+        for kind, evidence in (("card_correction", card_review["corrections"]),
+                               ("card_warning", card_review["warnings"])):
+            if evidence:
+                rows.append({"cand_id": cid, "kind": kind, "result": "pass",
+                             "by": "machine", "at": now(), "evidence": evidence})
         bad5 = check_drivable(rec)
         if bad5:
             rows.append({"cand_id": cid, "kind": "drivable", "result": "pass",
@@ -1283,8 +1415,10 @@ def cmd_export(args):
     pool = Pool(args.pool)
     cands = {r["cand_id"]: r for r in pool.read("candidates.jsonl")}
     if not cands:
-        print("candidates.jsonl is empty. Run fold first")
-        return 1
+        pool._p("export/for_s2.jsonl").write_text("", encoding="utf-8")
+        pool._p("unverifiable.jsonl").write_text("", encoding="utf-8")
+        print("export/for_s2.jsonl 0; candidates.jsonl is empty (a valid no-finding result)")
+        return 0
     recs = {r["cand_id"]: r for r in pool.records()}
     ready = [c for c in cands.values() if c["state"] == "ready"]
     also = set()
@@ -1336,18 +1470,36 @@ def cmd_export(args):
     _out = [r for r in q
             if not _scope_ok(((r.get("hypothesis") or {}).get("location")
                               or r.get("location") or {}).get("file") or "")]
+    unver = []
+    out_ids = set()
     if _out:
         q = [r for r in q if r not in _out]
+        for source in _out:
+            r = dict(source)
+            cid = r["cand_id"]
+            c = cands[cid]
+            loc = ((r.get("hypothesis") or {}).get("location")
+                   or r.get("location") or {})
+            r["_unverifiable"] = {
+                "why": "location_out_of_s2_scope",
+                "why_text": (f"the candidate location `{loc.get('file') or ''}` is outside "
+                             "the S2 export scope"),
+                "oracle_kinds": sorted(oracle_kinds(cid)),
+                "state": c["state"],
+            }
+            unver.append(r)
+            out_ids.add(cid)
         print(f" left {len(_out)} out-of-scope candidates out of the export "
               f"(for example: {[r.get('cand_id') for r in _out[:5]]})")
 
     dead = ("rejected", "duplicate", "unchecked")
-    unver = []
     for c in cands.values():
         st = c["state"]
         if st in dead or st.split(":", 1)[0] in ("s2", "s3", "s4"):
             continue
         cid = c["cand_id"]
+        if cid in out_ids:
+            continue
         ks = oracle_kinds(cid)
         if (ks & POLICY_KINDS) and st == "ready":
             continue
@@ -1368,6 +1520,42 @@ def cmd_export(args):
         }
         unver.append(r)
     unver.sort(key=lambda r: -r["rank"])
+
+    merge_path = getattr(args, "merge", None)
+    if merge_path:
+        manifest = json.loads(pathlib.Path(merge_path).read_text(encoding="utf-8"))
+        q_by = {r["cand_id"]: r for r in q}
+        expected = set(q_by)
+        got = set(manifest.get("by_member") or {})
+        if expected != got:
+            raise RuntimeError(f"merge partition does not match the S2 queue: "
+                               f"missing={sorted(expected-got)[:8]} extra={sorted(got-expected)[:8]}")
+        merged = []
+        for group in manifest.get("groups") or []:
+            rep = group["representative"]
+            source = dict(q_by[rep])
+            members = [q_by[x] for x in group["members"]]
+            card = dict(source.get("card") or {})
+            entries = [m.get("card", {}).get("entry") for m in members
+                       if m.get("card", {}).get("entry")]
+            values = [v for m in members for v in (m.get("card", {}).get("condition_values") or [])]
+            if len(group["members"]) > 1:
+                card["alternative_entries"] = entries
+                card["alternative_condition_values"] = values
+                card["alternative_path_gates"] = [
+                    {"member": m["cand_id"],
+                     "entry": (m.get("card") or {}).get("entry"),
+                     "path_gates": (m.get("card") or {}).get("path_gates") or []}
+                    for m in members if m["cand_id"] != rep]
+            if card:
+                source["card"] = card
+            source["_merge"] = {
+                "merged_from": group.get("merged_from") or [],
+                "members": group["members"], "reason": group["reason"],
+                "manifest": str(pathlib.Path(merge_path)),
+            }
+            merged.append(source)
+        q = merged
 
     pool._p("export/for_s2.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in q)
@@ -1489,8 +1677,16 @@ def main():
     p.add_argument("--also", default=None,
                    help="the list of **candidates to measure again** (a file, or comma- or space-separated). "
                         "They go in even if their state is not ready - the state is not changed")
+    p.add_argument("--merge", default=None,
+                   help="validated S1 whole-pool merge manifest; export representatives only")
     s.add_parser("status")
     a = ap.parse_args()
+    if a.cmd != "status":
+        try:
+            assert_round_writable(a.pool)
+        except RuntimeError as e:
+            print(f"!! {e}", file=sys.stderr)
+            raise SystemExit(2)
     sys.exit(
         {
             "ingest": cmd_ingest,

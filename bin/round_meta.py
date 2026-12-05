@@ -2,6 +2,7 @@
 """Build deterministic per-hypothesis conclusions and S0 coverage gaps for a closed round."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -13,10 +14,18 @@ PREP = ROOT / "0_Pipeline_Preparation"
 sys.path.insert(0, str(S1BIN))
 import pool
 
+_S4_SPEC = importlib.util.spec_from_file_location(
+    "_round_meta_s4_oracle", ROOT / "4_Targeted_Fuzzing/bin/oracle.py")
+S4_ORACLE = importlib.util.module_from_spec(_S4_SPEC)
+_S4_SPEC.loader.exec_module(S4_ORACLE)
+
+
 CLASSES = ("memory", "lifetime", "concurrency")
 AGENTS = CLASSES
-MACHINE_KINDS = frozenset(("cite", "map", "oracle", "scope", "inscope"))
-PIPELINE_BRANCHES = frozenset(("oracle", "time", "budget", "d", "not_run"))
+MACHINE_KINDS = frozenset(("cite", "map", "oracle", "scope", "inscope", "card"))
+PIPELINE_BRANCHES = frozenset(("oracle", "time", "budget", "d", "not_run",
+                               "harness_language_missing",
+                               "harness_language_inexpressible", "lab", "judge_invalid"))
 
 
 class TableError(RuntimeError):
@@ -153,17 +162,28 @@ def _old_bundle(rd, agent, bid):
     return bid
 
 
+def _is_rederived_candidate(rd, cid):
+    p = rd / "1_llm/pool/inbox" / f"{cid}.json"
+    if not p.is_file():
+        return False
+    record = _json(p)
+    run_dir = str((record.get("run") or {}).get("dir") or "").replace("\\", "/")
+    return "/1_llm/rederive/" in f"/{run_dir.strip('/')}/"
+
+
 def _candidate_for_finding(rd, counter, bid, agent, index):
     old_bid = _old_bundle(rd, agent, bid)
-    hits = set()
+    all_hits = set()
     for key, cid in (counter.get("by_src") or {}).items():
         parts = str(key).split("|")
         for j in range(max(0, len(parts) - 2)):
             if parts[j:j + 3] == [old_bid, agent, str(index)]:
-                hits.add(cid)
+                all_hits.add(cid)
+    hits = {cid for cid in all_hits if not _is_rederived_candidate(rd, cid)}
     if len(hits) != 1:
         raise TableError(
-            f"{bid}/{agent}/findings[{index}]: expected one pool candidate, got {sorted(hits)}")
+            f"{bid}/{agent}/findings[{index}]: expected one original pool candidate, "
+            f"got {sorted(hits)} (all matches: {sorted(all_hits)})")
     return next(iter(hits))
 
 
@@ -186,22 +206,31 @@ def _machine_reason(rd, cid, candidate, verdicts, unverifiable):
                             "kind": kind, "reason": v.get("evidence")})
     uv = next((r for r in unverifiable if r.get("cand_id") == cid), None)
     if uv:
-        reasons.append({"stage": "s1_machine", "source": "1_llm/pool/unverifiable.jsonl",
-                        "kind": (uv.get("_unverifiable") or {}).get("why"),
+        uv_kind = (uv.get("_unverifiable") or {}).get("why")
+        uv_stage = "s2" if uv_kind == "location_out_of_s2_scope" else "s1_machine"
+        reasons.append({"stage": uv_stage,
+                        "source": "1_llm/pool/unverifiable.jsonl",
+                        "kind": uv_kind,
                         "reason": (uv.get("_unverifiable") or {}).get("why_text")})
     p = rd / "2_gen/out/build" / f"{cid}.json"
     if p.is_file():
         d = _json(p)
         _fields(d, ("cand_id", "stage", "why"), p)
-        reasons.append({"stage": "s2", "source": "2_gen/out/build", "kind": d["stage"],
+        reasons.append({"stage": "s2", "source": "2_gen/out/build",
+                        "kind": d.get("category") or d["stage"],
                         "reason": d["why"]})
     for rel, key in (("2_gen/parked/parked.jsonl", "why"),
+                     ("2_gen/parked/not_run.jsonl", "kind"),
                      ("2_gen/out/gen_prompts/skipped.jsonl", "kinds"),
                      ("2_gen/out/llm_failed.jsonl", "why")):
         for d in _jsonl(rd / rel, required=False):
             if d.get("cand_id") == cid:
-                reasons.append({"stage": "s2", "source": rel, "kind": key,
-                                "reason": d.get("detail", d.get(key))})
+                kinds = d.get(key)
+                kinds = kinds if isinstance(kinds, list) else [kinds]
+                for kind in kinds:
+                    reasons.append({"stage": "s2", "source": rel,
+                                    "kind": kind,
+                                    "reason": d.get("detail", kind)})
     p = rd / "off_profile" / f"{cid}.json"
     if p.is_file():
         d = _json(p)
@@ -221,59 +250,140 @@ def _diag_branch(category):
     return category
 
 
-def _candidate_outcome(rd, cid, candidate, verdicts, unverifiable, given_up):
+def _candidate_outcome(rd, cid, candidate, verdicts, unverifiable, given_up,
+                       background_heads):
+    reach_path = rd / f"3_test/reach/{cid}.json"
+    reach = _json(reach_path) if reach_path.is_file() else {}
+    s3_state = ({"gate": reach.get("gate"),
+                 "strong_signal": bool(reach.get("strong_signal")),
+                 "first_failed_gate": reach.get("first_failed_gate")}
+                if reach else None)
     fuzz = []
     fdir = rd / "4_fuzz/fuzz"
     if fdir.is_dir():
         for p in sorted(fdir.glob(f"{cid}.*.json")):
+            if p.name.count(".") != 2:
+                continue
             row = _json(p)
             _fields(row, ("cand_id", "kernel", "verdict", "verdict_why"), p)
+            if row["cand_id"] != cid:
+                raise TableError(f"{p}: cand_id is {row['cand_id']!r}, expected {cid!r}")
             fuzz.append((p, row))
-    reports = [r for _p, r in fuzz if r.get("verdict") == "reported"
-               and (r.get("target_reports") or r.get("assert_reports"))]
+    attributed = [(r, S4_ORACLE.result_attribution(r, background_heads))
+                  for _p, r in fuzz]
+    reports = [r for r, kind in attributed if kind == "target"]
     if reports:
-        return 5, "confirmed_report", "s4", {
-            "reason": f"{len(reports)} S4 candidate x kernel result(s) contain a target or assertion report",
-            "reports": [{"kernel": r["kernel"], "verdict": r["verdict"]} for r in reports],
-            "pipeline_cause": False,
+        return 5, "target", "s4", {
+            "reason": f"{len(reports)} S4 candidate x kernel result(s) contain target-attributed reports",
+            "reports": [{"kernel": r["kernel"], "attribution": "target"} for r in reports],
+            "pipeline_cause": False, "s3": s3_state,
         }
-    no_report_verdicts = {"not_reproduced", "exhausted", "blocked", "error", "unjudged"}
+    in_scope = [r for r, kind in attributed if kind == "in_scope"]
+    if in_scope:
+        return 5, "in_scope", "s4", {
+            "reason": f"{len(in_scope)} S4 result(s) contain in-scope reports not attributed to the candidate target",
+            "reports": [{"kernel": r["kernel"], "attribution": "in_scope"} for r in in_scope],
+            "pipeline_cause": False, "s3": s3_state,
+        }
+    indeterminate = [r for r, kind in attributed if kind == "indeterminate"]
+    if indeterminate:
+        return 4, "indeterminate", "s4", {
+            "reason": f"{len(indeterminate)} S4 result(s) retained evidence that could not support a target verdict",
+            "reports": [{"kernel": r["kernel"], "attribution": "indeterminate"}
+                        for r in indeterminate],
+            "pipeline_cause": any(r.get("run_state") in ("lab unstable", "oracle did not fire")
+                                  for r in indeterminate),
+            "s3": s3_state,
+        }
+    no_report_verdicts = {"not_reproduced", "exhausted", "blocked", "error", "unjudged",
+                          "not_run"}
     unexpected = sorted({str(r.get("verdict")) for _p, r in fuzz
                          if r.get("verdict") not in no_report_verdicts | {"reported"}})
     if unexpected:
         raise TableError(f"{cid}: S4 terminal verdict has no conclusion-table category: {unexpected}")
-    nonbackground = [r for _p, r in fuzz if r.get("verdict") in no_report_verdicts]
+    not_run = [r for r, kind in attributed if kind == "not_run"]
+    nonbackground = [r for r, kind in attributed if kind == "not_reproduced"]
+    if not_run and not nonbackground:
+        return 4, "not_run", "s4", {
+            "reason": "; ".join(str(r.get("verdict_why") or "S4 did not run")
+                                for r in not_run),
+            "diagnostic_category": "not_run", "diagnostic_branch": "not_run",
+            "pipeline_cause": True,
+            "verdicts": [{"kernel": r["kernel"], "verdict": r["verdict"]}
+                         for r in not_run],
+            "s3": s3_state,
+        }
     if nonbackground:
         p = rd / "diag" / f"{cid}.json"
         diag = _json(p)
         _fields(diag, ("cand_id", "category", "why", "entered_from"), p)
         branch = _diag_branch(diag["category"])
-        return 4, "s4_not_reproduced", "s4", {
+        return 4, "not_reproduced", "s4", {
             "reason": diag["why"], "diagnostic_category": diag["category"],
             "diagnostic_branch": branch, "pipeline_cause": branch in PIPELINE_BRANCHES,
             "verdicts": [{"kernel": r["kernel"], "verdict": r["verdict"]}
                          for r in nonbackground],
+            "s3": s3_state,
         }
     if fuzz:
         return 2, "machine_dropped", "s4", {
             "reason": "S4 marked reported, but only background reports were present",
             "machine_reasons": [{"stage": "s4", "source": "4_fuzz/fuzz",
                                  "kind": "background_only", "reason": "no target/assert report"}],
-            "pipeline_cause": False,
+            "pipeline_cause": False, "s3": s3_state,
+        }
+    if reach and (reach.get("gate") in ("pass", "order_unconfirmed") or reach.get("strong_signal")):
+        conclusion = ("s3_strong_signal" if reach.get("strong_signal") else
+                      "s3_order_unconfirmed" if reach.get("gate") == "order_unconfirmed" else
+                      "s3_pass")
+        return 3, conclusion, "s3", {
+            "reason": "S3 completed but this finished round has no S4 result for the candidate",
+            "s3": s3_state, "pipeline_cause": True,
         }
     gu = _latest(given_up, cid)
     if gu:
         _fields(gu, ("cand_id", "kind", "why", "attempts"),
                 "3_test/gate/given_up.jsonl")
-        return 3, "s3_gave_up", "s3", {
-            "reason": gu["why"], "give_up_kind": gu["kind"], "pipeline_cause": False,
+        kind = str(gu["kind"])
+        conclusion = ("s3_discard" if kind.lower() == "discard" else
+                      "harness_language_missing" if kind == "harness_language_missing" else
+                      "s3_cap_reached" if kind == "cap_reached" else
+                      "s3_judge_invalid" if "judge" in kind else "s3_gave_up")
+        judge_failed = any("judge" in str(((row.get("kind") or row.get("gate"))
+                                            if isinstance(row, dict) else row) or "")
+                           for row in (gu.get("attempts") or []))
+        bundles = sorted((rd / "3_test/judge/bundles").glob(f"{cid}.*.json"))
+        first_gate = (_json(bundles[-1]).get("first_failed_gate") if bundles else None)
+        return 3, conclusion, "s3", {
+            "reason": gu["why"], "give_up_kind": kind,
+            "first_failed_gate": first_gate,
+            "attempts": gu.get("attempts") or [],
+            "pipeline_cause": ("judge" in kind or judge_failed
+                               or kind in ("measure_failed", "lab_precondition",
+                                           "harness_language_missing")),
         }
     reasons = _machine_reason(rd, cid, candidate, verdicts, unverifiable)
     if reasons:
+        language = [r for r in reasons if r.get("kind") == "harness_language_missing"]
+        if language:
+            return 4, "harness_language_missing", "s2", {
+                "reason": "; ".join(str(r.get("reason")) for r in language),
+                "diagnostic_category": "harness_language_missing",
+                "diagnostic_branch": "harness_language_missing",
+                "machine_reasons": language, "pipeline_cause": True,
+            }
+        nlm = [r for r in reasons if r.get("kind") == "concurrency_inexpressible"]
+        if nlm:
+            return 4, "not_run", "s2", {
+                "reason": "; ".join(str(r.get("reason")) for r in nlm),
+                "diagnostic_category": "not_run", "diagnostic_branch": "not_run",
+                "machine_reasons": nlm, "pipeline_cause": True,
+            }
         stage = "s2" if any(r["stage"] == "s2" for r in reasons) else "s1_machine"
+        pipeline = any(r.get("kind") in PIPELINE_BRANCHES for r in reasons)
         return 2, "machine_dropped", stage, {
             "reason": "; ".join(str(r.get("reason")) for r in reasons),
-            "machine_reasons": reasons, "pipeline_cause": False,
+            "machine_reasons": reasons, "pipeline_cause": pipeline,
         }
     raise TableError(
         f"{cid}: no terminal evidence (state={candidate.get('state')!r}); "
@@ -288,11 +398,31 @@ def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
     by_cid = {r.get("cand_id"): r for r in candidates}
     if None in by_cid or len(by_cid) != len(candidates):
         raise TableError("1_llm/pool/candidates.jsonl has a missing or duplicate cand_id")
+    merge_path = rd / "1_llm/merge/manifest.json"
+    merge_by = (_json(merge_path).get("by_member") or {}) if merge_path.is_file() else {}
+
+    def outcome(cid):
+        representative = merge_by.get(cid, cid)
+        candidate = by_cid.get(representative) or by_cid[cid]
+        result = _candidate_outcome(rd, representative, candidate, verdicts,
+                                    unverifiable, given_up, background_heads)
+        review = candidate.get("card_review") or {}
+        if any(review.get(k) for k in ("corrections", "warnings", "errors",
+                                        "initial_errors", "repair_attempted")):
+            result[3]["card_review"] = review
+        if representative != cid:
+            result[3]["inherited_from_representative"] = representative
+        return result
     verdicts = _jsonl(rd / "1_llm/pool/verdicts.jsonl")
     unverifiable = _jsonl(rd / "1_llm/pool/unverifiable.jsonl")
     given_up = _jsonl(rd / "3_test/gate/given_up.jsonl", required=False)
     counter_path = rd / "1_llm/pool/counter.json"
     counter = _json(counter_path) if counter_path.is_file() else {"by_src": {}}
+    try:
+        background_heads = S4_ORACLE.frequent_heads(rd / "4_fuzz")
+    except Exception as e:
+        raise TableError(f"cannot derive S4 background report heads: {e}") from e
+    rederived_ids = {cid for cid in by_cid if _is_rederived_candidate(rd, cid)}
     rows = []
     seen_ids = set()
     for bundle in bundles:
@@ -325,12 +455,13 @@ def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
         for cid in sorted(lead_cids):
             if cid not in by_cid:
                 raise TableError(f"{bid}: confirming candidate {cid} is absent from candidates.jsonl")
-            order, conclusion, stage, detail = _candidate_outcome(
-                rd, cid, by_cid[cid], verdicts, unverifiable, given_up)
+            order, conclusion, stage, detail = outcome(cid)
             details.append((order, conclusion, stage, cid, detail))
         if details:
-            best_order = max(x[0] for x in details)
-            best = [x for x in details if x[0] == best_order]
+            judged = [x for x in details if x[1] != "not_run"]
+            pool = judged or details
+            best_order = max(x[0] for x in pool)
+            best = [x for x in pool if x[0] == best_order]
             conclusion, stage = best[0][1], best[0][2]
             if any(x[1] != conclusion for x in best):
                 raise TableError(f"{bid}: candidates at the same furthest stage disagree")
@@ -351,8 +482,7 @@ def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
         for cid in sorted(nonconfirming_cids):
             if cid not in by_cid:
                 raise TableError(f"{bid}: non-confirming candidate {cid} is absent from candidates.jsonl")
-            _order, other_conclusion, other_stage, detail = _candidate_outcome(
-                rd, cid, by_cid[cid], verdicts, unverifiable, given_up)
+            _order, other_conclusion, other_stage, detail = outcome(cid)
             nonconfirming.append({"cand_id": cid, "confirms_lead": False,
                                   "conclusion": other_conclusion,
                                   "furthest_stage": other_stage, **detail})
@@ -368,13 +498,16 @@ def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
             "reason": reason,
             "pipeline_cause": pipeline_cause,
             "candidate_ids": sorted(lead_cids),
+            "not_run_candidates": [
+                {"cand_id": x[3], "furthest_stage": x[2], **x[4]}
+                for x in details if x[1] == "not_run"],
             "nonconfirming_candidates": nonconfirming,
             "terminal_evidence": terminal,
             "template": template,
         })
     attached = {cid for row in rows for cid in row["candidate_ids"]}
     attached.update(x["cand_id"] for row in rows for x in row["nonconfirming_candidates"])
-    missing = sorted(set(by_cid) - attached)
+    missing = sorted(set(by_cid) - attached - rederived_ids)
     if missing:
         raise TableError(f"candidates.jsonl candidates are not attached to any hypothesis row: {missing}")
     return rows

@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cite
+import candidate_card
 import provenance
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -37,16 +38,12 @@ _T = {}
 lines = cite.lines
 
 
-def load_scope():
-    d = json.loads((PREP / "scope.json").read_text())
-    return tuple(d["dirs"]), tuple(d["files"])
-
-
-DIRS, FILES = load_scope()
+sys.path.insert(0, str(PREP / "bin"))
+import scopelib
 
 
 def in_scope(rel):
-    return rel.startswith(DIRS) or rel in FILES
+    return scopelib.ok(PREP, rel)
 
 
 strip_prefix = cite.strip_prefix
@@ -170,20 +167,6 @@ def cmd_triage(args):
                 rep.bad("gave the whole file as a bundle", w, f"{span}/{len(L)} lines")
             if not b.get("hypothesis"):
                 rep.bad("the hypothesis is empty", w, "")
-            priority = b.get("priority") or {}
-            for axis in ("attacker_control", "evidence", "impact"):
-                item = priority.get(axis) or {}
-                score = item.get("score")
-                if (isinstance(score, bool) or not isinstance(score, int)
-                        or not 1 <= score <= 3):
-                    rep.bad("a priority score is outside 1..3", w,
-                            f"{axis}={score!r}", blocking=True)
-                reason = item.get("reason")
-                if (not isinstance(reason, str) or not reason.strip()
-                        or "\n" in reason or "\r" in reason):
-                    rep.bad("a priority reason is empty or multiline", w, axis,
-                            blocking=True)
-
     covered = set()
     for f in outputs(args.dir):
         try:
@@ -312,6 +295,48 @@ def cmd_hunt(args):
     return rc
 
 
+def cmd_hunt_cards(args):
+    rep = Report()
+    classes, kinds = collections.Counter(), collections.Counter()
+    for f in rep.seen(outputs(args.dir)):
+        try:
+            d = json.loads(f.read_text())
+        except json.JSONDecodeError as e:
+            rep.bad("not JSON", f.name, str(e), blocking=True)
+            continue
+        for i, card in enumerate(d.get("findings") or []):
+            rep.n += 1
+            where = f"{f.name}#{i}"
+            loc, tp = card.get("location") or {}, card.get("trigger_point") or {}
+            classes[loc.get("class")] += 1
+            check_quote(rep, where + ".trigger_point", tp)
+            for no, gate in enumerate(card.get("path_gates") or [], 1):
+                check_quote(rep, f"{where}.path_gates[{no}]", gate)
+            for ev in card.get("evidence") or []:
+                check_quote(rep, where, ev)
+            if not card.get("evidence"):
+                rep.bad("0 pieces of evidence", where, "the card cannot be checked")
+            for why in candidate_card.validate(card):
+                rep.bad(why.split("]", 1)[0].lstrip("[") or "candidate card", where, why)
+            obs = card.get("expected_observation") or {}
+            kinds[obs.get("kind")] += 1
+            if not str(obs.get("match") or "").strip():
+                rep.bad("the expected observation is empty", where, "")
+            if loc.get("class") == "concurrency" and not card.get("concurrency"):
+                rep.bad("a concurrency card has no two-path description", where, "")
+            if loc.get("class") != "concurrency" and card.get("concurrency") is not None:
+                rep.bad("a non-concurrency card has a concurrency block", where, "")
+        for i, row in enumerate(d.get("refuted") or []):
+            for ev in row.get("evidence") or []:
+                check_quote(rep, f"{f.name}!refuted#{i}", ev)
+    rc = rep.done("stage 2 (candidate cards)")
+    if classes:
+        print(f"  classes: {dict(classes)}")
+    if kinds:
+        print(f"  expected observations: {dict(kinds)}")
+    return rc
+
+
 def cmd_reuse(args):
     d = pathlib.Path(args.dir)
     p = d / "reuse.jsonl"
@@ -429,7 +454,7 @@ def main():
         {
             "triage": cmd_triage,
             "reuse": cmd_reuse,
-            "hunt": cmd_hunt,
+            "hunt": cmd_hunt_cards,
             "bundles": cmd_bundles,
             "pool": cmd_pool,
         }[a.cmd](a)

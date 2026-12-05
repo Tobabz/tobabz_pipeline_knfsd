@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["action", "instruction", "retry", "trigger_point", "expected_order", "evidence"],
+  "properties": {
+    "action": {"type": "string", "enum": ["retry", "discard"]},
+    "instruction": {"type": "string"},
+    "retry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "gate", "field", "value"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["gate", "harness_build", "none"]},
+        "gate": {"type": ["integer", "null"], "minimum": 1},
+        "field": {"type": "string"}, "value": {"type": "string"}
+      }
+    },
+    "trigger_point": {
+      "type": "object", "additionalProperties": false,
+      "required": ["file", "line", "function", "condition", "quote"],
+      "properties": {
+        "file": {"type": "string"}, "line": {"type": "integer"},
+        "function": {"type": "string"},
+        "condition": {"type": "string"}, "quote": {"type": "string"}
+      }
+    },
+    "expected_order": {
+      "type": "object", "additionalProperties": false,
+      "required": ["change", "path", "path_a", "path_b"],
+      "properties": {
+        "change": {"type": "boolean"},
+        "path": {"type": "array", "items": {"type": "string"}},
+        "path_a": {"type": "array", "items": {"type": "string"}},
+        "path_b": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "facts"],
+      "properties": {
+        "source": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["file", "line", "quote"],
+          "properties": {"file": {"type": "string"}, "line": {"type": "integer"},
+                         "quote": {"type": "string"}}}},
+        "facts": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["path", "value_json"],
+          "properties": {"path": {"type": "string"},
+                         "value_json": {"type": "string", "minLength": 1,
+                           "description": "Exact JSON encoding of the cited bundle value, including arrays and objects."}}}}
+      }
+    }
+  }
+}

@@ -1,5 +1,7 @@
 # Harness and seed value generator
 
+The S1 `trigger_point` is immutable: copy its fields exactly and add the card's `location.function` as `function`. Return `expected_order` from the remote entry to that function. First copy every S1 path exactly and verify it remains a subsequence; only then insert source-proven intermediate functions. Never delete or reorder a card function. For a concurrency card return both `path_a` and `path_b`.
+
 Takes one S1 candidate record and fills in the **values** needed to reproduce that candidate.
 
 ## What you do not do
@@ -31,15 +33,15 @@ the use" - give those steps the same `overlap` group name. The same group has to
 `conn`s**. Requests inside one connection are ordered, so one connection cannot overlap
 with itself. If there is no need to overlap, leave `overlap` as an empty string.
 
-`repeat` is how many times that step is sent. **A race does not overlap on the first try** - the window
-inside the kernel is narrow and it takes several attempts. For an `overlap` group use 20-50, and the steps in a
-group need the same `repeat` to be sent in step. A step that does not overlap is 1.
+`repeat` is how many times that step is sent as part of one exact request plan. Use 1 unless
+the S1 card explicitly requires several requests; steps in one overlap group use the same value.
 
 Assign the **connection** (`conn`). If "the same endpoint" is a premise, use the same name. If a premise
 requires different connections, use different names.
 
-Write the **expected status** (`expect`). The record's `trigger` prose says, for each step, something like "require
-NLM4_GRANTED". Pick that status from the `expect` values listed in the prompt.
+Write the **expected status** (`expect_reply`) as exactly one response-table enum token, never a sentence.
+NULL/void uses an empty string and an RPC-level rejection uses its exact `RPC_*` token. The record's
+`trigger` prose says, for each step, something like "require NLM4_GRANTED". Pick that status from the response values listed in the prompt.
 Write **the status the record says this server returns**. If the record says the last step
 "returns NLM4_GRANTED", it is `NLM4_GRANTED` - what a correct server ought to return
 is said separately by the `assert` oracle. What is written here is the test of **whether the path ran as the
@@ -71,7 +73,7 @@ Two contexts really do run concurrently with the lockd thread.
 nfsd    an NFS request for the same file. nfsd has several threads
         -> put an nfs3 step in `contend`. This is the **surest contention**
 rpciod  the completion of a server-side NLM callback (`fs/lockd/svclock.c:937-945`)
-        -> put a **blocking lock** in front (block=true, expect NLM4_BLOCKED).
+        -> put a **blocking lock** in front (block=true, expect_reply NLM4_BLOCKED).
           When it is granted later the server sends GRANT_MSG and that completion runs on rpciod.
           The window is set by the callback's soft timeout - there is no knob for you to turn
 ```
@@ -80,7 +82,7 @@ Write **which steps the oracle judges** (`oracle_steps`). If the record's `oracl
 **the response of a particular step**, like "fail if step 2 returns `<status>`",
 it is that step number.
 
-In that step's `expect`, write **the status the record says** exactly as before (nothing changes there).
+In that step's `expect_reply`, write the exact response-table token for the status the record says.
 What changes is downstream - that step is **left out of the path check** and goes to the judge.
 So even when the kernel **refuses correctly** it does not become "the harness is wrong",
 and no regeneration is spent on it.
@@ -88,7 +90,7 @@ and no regeneration is spent on it.
 With only a `sanitizer` oracle it is an **empty array** - that judgement is made by the kernel log and has
 nothing to do with the response.
 
-### `repeat` alone does not widen the window
+### Repeating a stateful block
 
 `repeat` repeats **that step only**. If the step that builds the state is outside it, **from the second
 round on there is nothing to race with** - the step that builds the state runs once and
@@ -117,8 +119,8 @@ with it**.
 at      which steps entry it overlaps (from 0). It goes in step with that step as one group.
         **You do not have to worry about adjacency** - it points at what to overlap by number
 conn    it has to **differ** from that step's. Requests on one connection are ordered
-repeat  it has to **match** that step's. The window is narrow and it takes several attempts
-expect  the expected status of that response (NFS3_OK and so on). An empty string if it returns no status
+repeat  it has to **match** that step's
+expect_reply  the expected status of that response (NFS3_OK and so on). An empty string if it returns no status
 why     **what this step races with**. If it cannot be written, do not put it in
 ```
 
@@ -134,71 +136,40 @@ So it is recorded separately in the transcript too and does not affect `drove_pa
 
 If it is not a race candidate it is an **empty array**. Do not force one in.
 
-Give the **mutation strategy** (`mutation`). It is **what to shake** when downstream (S4) shakes this candidate.
-The record's `oracle` says what the sanitizer has to watch - the strategy is picking the handle
-that widens that window. You may use only the steps, fields and slots you have just fixed.
+Build exactly the request described by the S1 card. S4 sends this seed unchanged; it does
+not search alternative field values or request counts. Do not add exploratory values.
 
-```
-kind=repeat  changes the repeat of steps[step] to values
-             **It is the only axis that widens a race window**
-kind=field   changes one field (path) of that step's args to values
-kind=slot    changes the bytes of one slot (slot) to values (a hex string, "" is empty)
-```
-
-Write a `why` per axis - **which window of the hypothesis that axis widens.** "Try changing the value" is
-not a reason. An axis whose reason cannot be written does not go in.
-
-**The order is the budget.** An axis put first runs first and the ones behind may be cut. Put the axis closest
-to the hypothesis first.
-
-```
-memory       **a length or count field is the axis.** See "the length axis" below
-concurrency  repeat has to be the first axis or it is almost certainly wrong. Raise the repeat of both overlapping steps together
-lifetime     the axis is the count of the step that frees and of the step that references afterwards (the free-to-use window)
-leak         repetition is the axis - leaking once cannot be measured
-authz        the axis is the identity and the port, and that was already set under identity. Keep few value axes
-```
-
-**Push a length axis to the declared maximum.** The field table gives `at most N bytes` and `exactly N bytes`.
-If that field is the handle of the hypothesis, set `values` to **empty · 1 byte · middle · maximum · just under the maximum**.
-The lower end is a boundary too - do not leave out empty and 1 byte.
-
-A strategy that stops at a few small lengths never reaches the declared maximum (1024 bytes for some name and handle fields).
-The class "the code trusts the declared maximum while the buffer is smaller than it" is **structurally**
-out of reach unless that range is stepped on - however long S4 runs, it will not come out.
-
-The encoder refuses a value **over** the declared maximum. So it is safe to push up to the maximum, and
-do not write an axis that goes over it - it would not be sent.
-
-A `fixopaque` has a fixed length, so it has no length axis. For that field, shake the **content**.
-
-**Write all seven fields.** A field not used by that axis is `null`.
-
-```
-kind=repeat  block="steps" · step=number · path=null  · slot=null
-kind=field   block="steps"|"teardown" · step=number · path="the field name" · slot=null
-kind=slot    block=null · step=null · path=null · slot="the slot name"
-```
-
-`values` are **strings** and the builder converts them to the type in the table. A value not in the table fails.
-There are at most 12 axes - **this is not the place to write them all out.** A field you do not write is swept
-separately by S4 as a general axis. What is written here is "for this candidate, start with these".
+For every step, copy its intended response into `expect_reply` and list the one-based S1
+`path_gates` it must pass in `passes`. A gate's `controlled_by.field` must be present in that
+step's seed arguments with a concrete value satisfying the matching request-sketch field.
+When S1 used a semantic name, `gate_fields` maps the gate number to the concrete XDR seed
+path (for example `<semantic_name>` to `<xdr.field.path>`). For fields the harness owns,
+use only `@harness.fh`, `@harness.auth`, or `@harness.identity` as appropriate.
+RPC header controllers use the step itself: program/procedure map to `prog`/`proc`, message
+type is always CALL, and credential flavor maps to step `auth` or `@harness.auth`. Header
+length, record-marker/fragment length, GSS version/sequence, and credential length are
+harness-language gaps: keep the encodable request and let the builder record only that
+missing condition.
+An RPC step in the S1 request sketch must stay an RPC step: do not replace it with a local `action`.
+For `gss_init`, a gate-controlled `gss_token` is non-empty even-length hex; the empty short probe
+is only valid when no gate controls the token. Established-context DATA/INTEGRITY/PRIVACY and
+DESTROY are outside the language and are classified before generation.
+These declarations are measured later; do not move a gate to an easier request.
 
 ## The oracle - what it is judged by
 
 `oracle` is `kind` · `sanitizer` · `why`. Success is **a defect verified by a machine oracle**, and
-(the rule) there are five means. Pick **the kind that can really observe this defect** -
+(the rule) use an enabled means that can really observe this defect -
 Do not filter by the kind of defect.
 
 ```
 sanitizer  the kernel prints a report. One of KASAN · KCSAN · UBSAN in the sanitizer field
 assert     a response assertion - step · field · predicate (a comparison a machine computes) ·
-           spec (the basis) · control (the control variant with only the trigger value changed to a normal one).
+           spec (the basis) · control (the control request with only the trigger value changed to a normal one).
            Use only the paths in the prompt's "response fields" table. A natural-language expression is refused.
            **It is a report only when the trigger violates it and the control satisfies it**
 probe      observing kernel state - the function to attach to, the value to read, the expected value
 leak       kmemleak - the object that leaks
-inject     it only shows with fault injection - the point, which call, the return value
 ```
 
 **UBSAN is on in this lab's KASAN kernel** (measured in the `.config`: `UBSAN_BOUNDS` ·
@@ -207,27 +178,29 @@ instead of dying), so that class can be used.
 But **there is no integer overflow check** - `UBSAN_INTEGER_WRAP` is
 `depends on BROKEN` in the kernel. Judge a sign or overflow defect with `assert` or `probe`.
 
-`kind=none` means **none of the five kinds can see it**, and that candidate is held back
+`kind=none` means **none of the enabled kinds can see it**, and that candidate is held back
 (nobody shakes it). Then write in `why` **why each kind does not work**.
 
 ## The form of a value
 
 `args` is an array of `{path, value}` pairs. Write `path` exactly as the field is named in the prompt and
-`value` as a string. True and false are `"false"` and `"true"`, an integer is like `"0"`.
+`value` in the field's JSON type. An array stays an array even with one member; never turn it into a scalar.
+True and false may be written as their field type, and an integer as its field type.
 **A byte field (`varopaque`, `fixopaque`) is hex** - `"41414141"` = 4 bytes.
 A `string` field is a name people read and goes out as UTF-8. The builder converts it to the type in the table.
+For a union without a default arm, provide both its discriminator and the selected arm.
 
 ## What fails
 
 A `repeat_blocks` range outside steps. A `times` of 1. **A `times` or `repeat` over
 256.** An empty `why`.
-A `repeat` on a step inside a block. A block that cuts an overlap group. Two blocks that overlap.
+A `repeat` on a step inside a block, including `repeat: 1`. A block that cuts an overlap group. Two blocks that overlap.
 A `contend` whose `at` is outside the steps range. A `conn` the same as the step it overlaps.
 A `repeat` different from the step it overlaps. An empty `why`.
-No `mutation`, or 0 axes. An axis written on a step, field or slot that was not declared.
-An axis with no `why`. A `repeat` axis on `teardown` (teardown is not repeated).
 A field name that is not in the prompt. An enum value that is not listed. Writing a `filled_by=harness` field.
 Writing an identity slot as bytes instead of `$name`. Referring to a slot or identity that was not declared.
 Changing the number or order of `steps`. A teardown that leaves a slot behind.
+For a probe, emit only a function in the prompt's attachable-symbol list; otherwise choose a listed
+caller or tracepoint rather than inventing the unavailable target.
 
 Give no explanation, comment or prose. Give one JSON object only.

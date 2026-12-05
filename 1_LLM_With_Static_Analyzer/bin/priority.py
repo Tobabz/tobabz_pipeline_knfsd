@@ -9,7 +9,6 @@ S1 = HERE.parent
 
 import pool
 
-AXES = ("attacker_control", "evidence", "impact")
 CHANGED = S1 / "changed_functions_7.4-rc4.json"
 
 
@@ -42,14 +41,11 @@ def rank_bundles(bundles, surface_rows, changed):
         ranges = bundle.get("ranges") or []
         cited = [r for r in surface_rows if any(_overlaps(q, r) for q in ranges)]
         changed_hit = [r for r in changed if any(_overlaps(q, r) for q in ranges)]
-        llm = {
-            axis: int(((bundle.get("priority") or {}).get(axis) or {}).get("score", 0))
-            for axis in AXES
+        scores = {
+            "s0_location": max((pool.s0_location_score(r) for r in cited),
+                               default=0),
+            "changed_7_4": int(bool(changed_hit)),
         }
-        scores = dict(llm)
-        scores["s0_location"] = max((pool.s0_location_score(r) for r in cited),
-                                    default=0)
-        scores["changed_7_4"] = int(bool(changed_hit))
         classes = bundle.get("suspect_class") or ["(none)"]
         ranked.append({
             "bundle_id": bundle["bundle_id"],

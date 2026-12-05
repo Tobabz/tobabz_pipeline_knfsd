@@ -10,9 +10,9 @@ stage's files, so a round can be stopped and resumed.
 |---|---|---|
 | S0 | Attack-surface map: CodeQL call graph + gcov reach measured from live traffic | `0_Pipeline_Preparation/bin/01_config.sh` … `10_evidence.sh` |
 | S1 | LLM triage + hunter agents propose candidate defects over the map; a pool merges and machine-checks them | `1_LLM_With_Static_Analyzer/bin/run_s1.sh` |
-| S2 | LLM writes a harness and seed per candidate, with an oracle (assert, probe, log, leak, inject) | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
-| S3 | Runs each harness on a gcov kernel; keeps it only if it reaches the target | `3_LLM_Product_Testing/bin/gate.sh` |
-| S4 | Mutates seeds on KASAN / KCSAN / KMSAN kernels, judges reports, confirms them | `4_Targeted_Fuzzing/bin/fuzz.sh` |
+| S2 | LLM writes one exact harness, seed, and control per candidate, with an oracle (assert, probe, log, leak, sanitizer) | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
+| S3 | Runs each harness on an isolated gcov worker; requires the expected function order and immutable trigger line in one execution | `3_LLM_Product_Testing/bin/gate.sh` |
+| S4 | Runs the exact S2 seed on KASAN / KCSAN / KMSAN kernels, judges reports, and checks controls | `4_Targeted_Fuzzing/bin/fuzz.sh` |
 
 `run.py` runs S1 - S4 as one round. S0 runs once per kernel configuration; a
 ready-made S0 map is included, so you can start at S1.
@@ -57,7 +57,7 @@ After S0 (or with the included map):
 cd 0_Pipeline_Preparation
 bin/kcsan_scope.py --apply                       # limit KCSAN to the S0 scope
 S2=../2_LLM_Harness_Seed_Generator
-$S2/bin/build_kernel.sh kasan                    # KASAN + kmemleak + fault injection
+$S2/bin/build_kernel.sh kasan                    # KASAN + kmemleak
 $S2/bin/build_kernel.sh kcsan
 $S2/bin/build_kernel.sh kmsan
 vm/run-lab.sh down gcov

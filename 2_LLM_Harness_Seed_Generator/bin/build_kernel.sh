@@ -14,7 +14,6 @@ eval "$(MODE="$MODE" python3 - "$PREP/lab.json" <<'PYL'
 import json, os, sys
 k = (json.load(open(sys.argv[1]))["kernels"].get(os.environ["MODE"]) or {})
 print("WANT_KMEMLEAK=%d" % (1 if k.get("kmemleak") else 0))
-print("WANT_FAULT=%d" % (1 if k.get("fault_injection") else 0))
 PYL
 )" || { echo "could not read the oracle declaration of $MODE from lab.json" >&2; exit 2; }
 
@@ -85,11 +84,6 @@ if [ "${WANT_KMEMLEAK:-0}" = 1 ]; then
   cfg -e DEBUG_KMEMLEAK -e DEBUG_KMEMLEAK_AUTO_SCAN
   cfg --set-val DEBUG_KMEMLEAK_MEM_POOL_SIZE 16000
   MUST="$MUST DEBUG_KMEMLEAK"
-fi
-if [ "${WANT_FAULT:-0}" = 1 ]; then
-  cfg -e FAULT_INJECTION -e FAULT_INJECTION_DEBUG_FS -e FAILSLAB -e FAIL_FUNCTION
-  cfg -e FUNCTION_ERROR_INJECTION -e BPF_KPROBE_OVERRIDE
-  MUST="$MUST FAULT_INJECTION FAILSLAB FAIL_FUNCTION FUNCTION_ERROR_INJECTION"
 fi
 cfg --set-str LOCALVERSION "-$MODE"
 

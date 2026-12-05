@@ -13,6 +13,11 @@ RUNNER_PARTS = (
     "bin/run_harness.py",
     "bin/gcov_calls.py",
     "bin/gate.sh",
+    "bin/s3_order.py",
+    "bin/s3_judge.py",
+    "bin/trace_marker_server.py",
+    "agents/judge/AGENTS.md",
+    "schemas/judge.json",
 )
 def _h(paths, base):
     g = hashlib.sha256()

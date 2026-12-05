@@ -43,6 +43,15 @@ def jl(p):
     return out
 
 
+def _pool_env(rd):
+    state = json.loads((pathlib.Path(rd) / "round.json").read_text())
+    number = state.get("round")
+    if not isinstance(number, int) or number < 1:
+        raise RuntimeError(f"round.json has no positive integer round: {number!r}")
+    return dict(os.environ, CID_PREFIX=f"r{number}-",
+                POOL_SRC_NAMESPACE="rederive")
+
+
 def evidence(rd, cid):
     L = []
     r = {}
@@ -87,7 +96,7 @@ def evidence(rd, cid):
             rr = {}
         for s in (rr.get("steps") or [])[:10]:
             L.append(f"  · steps[{s.get('i')}] {s.get('prog')} {s.get('proc')} "
-                     f"-> {s.get('status')} (expected {s.get('expect')})")
+                     f"-> {s.get('status')} (expected {s.get('expect_reply')})")
     gu = [g for g in jl(rd / "3_test/gate/given_up.jsonl")
           if g.get("cand_id") == cid]
     if gu:
@@ -197,9 +206,10 @@ def main(argv):
     if not got:
         print("  !! no answer came back - the feedback is not marked (it can be called again)")
         return 1
+    pool_env = _pool_env(rd)
     for cmd in (["ingest", str(out / "hunt")], ["recheck"], ["fold"], ["export"]):
         subprocess.run(["python3", str(S1 / "bin/pool.py"), "--pool", str(pool)]
-                       + cmd, check=False)
+                       + cmd, check=False, env=pool_env)
     for b, cids in made:
         n = 0
         q = out / "hunt" / f"{b}.json"

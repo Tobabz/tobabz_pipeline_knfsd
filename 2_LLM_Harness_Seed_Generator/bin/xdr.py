@@ -18,10 +18,12 @@ PROG_ALIAS = {
     "nlm4": ("NLM4_PROG", 4),
     "nfs3": ("NFS_PROGRAM", 3),
     "nfsacl3": ("NFS_ACL_PROGRAM", 3),
+    "nfs4": ("NFS4_PROGRAM", 4),
     "nfs4.0": ("NFS4_PROGRAM", 4),
     "nfs4.1": ("NFS4_PROGRAM", 4),
     "nfs4.2": ("NFS4_PROGRAM", 4),
     "nfs4-cb": ("NFS4_CALLBACK", 1),
+    "mount": ("MOUNT_PROGRAM", 3),
     "mount3": ("MOUNT_PROGRAM", 3),
     "mount1": ("MOUNTPROG", 1),
 }

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["same_root_cause", "representative_id", "reason", "subgroups"],
+  "properties": {
+    "same_root_cause": {"type": "boolean"},
+    "representative_id": {"type": ["string", "null"]},
+    "reason": {"type": "string", "minLength": 1},
+    "subgroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["member_ids", "representative_id", "reason"],
+        "properties": {
+          "member_ids": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+          "representative_id": {"type": "string"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

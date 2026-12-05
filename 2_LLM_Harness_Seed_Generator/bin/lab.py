@@ -61,24 +61,9 @@ def leak_kernel(d=None):
     return None
 
 
-def inject_kernel(d=None):
-    ks = (d or load()).get("kernels") or {}
-    for n, k in sorted(ks.items()):
-        if k.get("fault_injection") and not k.get("gcov") and k.get("enabled", True):
-            return n
-    return None
-
-
 def oracle_kernels(oracles):
     ks = load()["kernels"]
     need, unknown = set(), []
-    _inj = [o for o in (oracles or []) if (o.get("kind") or "") == "inject"]
-    if _inj:
-        ik = inject_kernel()
-        if ik:
-            return [ik], []
-        return [], [f"inject (no lab has fault injection on): "
-                    f"{[o.get('target') for o in _inj]}"]
     for o in oracles or []:
         if (o.get("kind") or "") == "leak":
             lk = leak_kernel()

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import queue
 
 ROOT = pathlib.Path(__file__).resolve().parent
 PREP = ROOT / "0_Pipeline_Preparation"
@@ -25,7 +26,7 @@ PAR = os.environ.get("PAR", "8")
 S1_PRIORITY_ORDER = os.environ.get("S1_PRIORITY_ORDER", "1")
 S4_LIMIT = os.environ.get("S4_LIMIT", "400")
 GRACE_WAIT = os.environ.get("GRACE_WAIT", "95")
-MAX_RETRY = os.environ.get("MAX_RETRY", "3")
+MAX_RETRY = os.environ.get("MAX_RETRY", "4")
 
 ENV = dict(os.environ)
 ENV["PATH"] = str(pathlib.Path.home() / ".local/bin") + os.pathsep + ENV.get("PATH", "")
@@ -114,6 +115,11 @@ def next_template_inputs(rd):
         if rc != 0:
             raise SystemExit(f"the meta step for {prev} could not preserve a next template")
     result = json.loads(result_path.read_text())
+    if result.get("status") != "applied":
+        reasons = "; ".join(str(x) for x in result.get("reasons") or [])
+        raise SystemExit(
+            f"the meta step for {prev} stopped with {result.get('status')}; "
+            f"the next round will not start: {reasons}")
     slots, focus = prev / "meta/next/slots.json", prev / "meta/next/focus.json"
     if not slots.is_file() or not focus.is_file():
         raise SystemExit(f"the completed meta result of {prev} has no next slots/focus")
@@ -328,6 +334,18 @@ def cand_files(d):
                   key=lambda p: p.name) if d.is_dir() else []
 
 
+def s2_build(rd, src, answers):
+    gen = rd / "2_gen"
+    sh(rd, ["python3", S2 / "bin/build_harness.py", src, answers, gen],
+       cwd=S2, check=False)
+    errors = sorted((gen / "out/pipeline_error").glob("*.json"))
+    if errors:
+        log(rd, f"  !! S2 pipeline errors {len(errors)}: {[p.stem for p in errors[:12]]}")
+        log(rd, f"     these are builder crashes, not static refusals; see {gen / 'out/pipeline_error'}")
+        return False
+    return True
+
+
 def run_s2(rd):
     gen = rd / "2_gen"
     (gen / "out").mkdir(parents=True, exist_ok=True)
@@ -370,15 +388,15 @@ def run_s2(rd):
                 "Fix the reason in `2_gen/out/gen/HALT.json`, remove that file and "
                 "start it again - the other calls were not started")
         return False
-    sh(rd, ["python3", S2 / "bin/build_harness.py", src, gen / "out/gen", gen],
-       cwd=S2, check=False)
-    s2_second_sample(rd, src)
-    s2_fix_rejected(rd, src)
+    if not s2_build(rd, src, gen / "out/gen"):
+        return False
     np = count(gen / "out/gen_prompts", "*.md")
     ng = len(cand_files(gen / "out/gen"))
     nh = count(gen / "harness")
     nb = count(gen / "out/build")
-    log(rd, f"  prompts {np} -> LLM output {ng} -> harnesses {nh} (statically refused {nb})")
+    ne = count(gen / "out/pipeline_error")
+    log(rd, f"  prompts {np} -> LLM output {ng} -> harnesses {nh} "
+            f"(statically refused {nb}, pipeline errors {ne})")
     if np and ng == 0:
         log(rd, "  !! there are 0 LLM outputs - the codex calls were wiped out. "
                 "Running the same command again carries it on "
@@ -429,8 +447,8 @@ def s2_fix_rejected(rd, src, rounds=None):
                 shutil.copyfile(q, gen / "out/gen" / f"{cid}.json")
                 got += 1
         log(rd, f"    answers {got}/{n} - building again")
-        sh(rd, ["python3", S2 / "bin/build_harness.py", src,
-                gen / "out/gen", gen], cwd=S2, check=False)
+        if not s2_build(rd, src, gen / "out/gen"):
+            return -1
         still = [c for c in bad
                  if not (gen / "harness" / f"{c}.json").is_file()]
         fixed = [c for c in bad if c not in still]
@@ -477,8 +495,8 @@ def s2_second_sample(rd, src):
     if used:
         log(rd, f"  an oracle came out of the second sample for {len(used)}: "
                 f"{used[:12]}{' ...' if len(used) > 12 else ''} - building again")
-        sh(rd, ["python3", S2 / "bin/build_harness.py", src,
-                gen / "out/gen", gen], cwd=S2, check=False)
+        if not s2_build(rd, src, gen / "out/gen"):
+            return -1
     else:
         log(rd, "  the second sample is 'none' everywhere too - leaving them held back")
     return len(used)
@@ -540,10 +558,11 @@ def s3_candidates(rd):
     return sorted(cs)
 
 
-def s3_one(rd, cid):
+def s3_one(rd, cid, worker=0):
     return sh(rd, ["bash", S3 / "bin/gate.sh", cid],
               env={"GEN": str(rd / "2_gen"), "OUT": str(rd / "3_test"),
-                   "FOR_S2": str(for_s2(rd)), "MAX": MAX_RETRY}, check=False)[0]
+                   "FOR_S2": str(for_s2(rd)), "MAX": MAX_RETRY,
+                   "LAB_WORKER": str(worker)}, check=False)[0]
 
 
 def run_s3(rd):
@@ -559,24 +578,69 @@ def run_s3(rd):
     log(rd, f"S3 - the reach measurement + the feedback ({len(cs)}"
             + (f", of which {len(_rg & set(cs))} the diagnosis said to send back" if _rg else "")
             + ")")
-    _stale = 0
+    _stale, todo = 0, []
     for cid in cs:
-        if cid in _rg:
-            s3_one(rd, cid)
-            continue
-        if s3_fresh(rd, cid):
+        if cid not in _rg and s3_fresh(rd, cid):
             continue
         _r = rd / "3_test/reach" / f"{cid}.json"
-        if _r.is_file():
+        if cid not in _rg and _r.is_file():
             _sd = rd / "3_test/reach/stale-stamp"
             _sd.mkdir(parents=True, exist_ok=True)
             _r.replace(_sd / f"{cid}.{now().replace(':', '')}.json")
             _stale += 1
-        s3_one(rd, cid)
+        todo.append(cid)
+
+    workers = lab_workers("gcov")[:3]
+    workq, stop, failures = queue.Queue(), threading.Event(), {}
+    for cid in todo:
+        workq.put(cid)
+    wlog = rd / "3_test/workers.jsonl"
+    wlog.parent.mkdir(parents=True, exist_ok=True)
+
+    def note(worker, cid, event, **extra):
+        row = {"at": now(), "worker": worker, "cand_id": cid,
+               "event": event, **extra}
+        with _LOGLK:
+            with wlog.open("a") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def worker_loop(w):
+        wi = w["i"]
+        while not stop.is_set():
+            try:
+                cid = workq.get_nowait()
+            except queue.Empty:
+                return
+            note(wi, cid, "start")
+            rc = s3_one(rd, cid, wi)
+            note(wi, cid, "end", rc=rc)
+            if rc == 75:
+                failures[cid] = failures.get(cid, 0) + 1
+                note(wi, cid, "lab_retry", count=failures[cid])
+                if failures[cid] >= 3 or lab_worker(rd, "recycle", "gcov", wi, quiet=True) != 0:
+                    stop.set()
+                else:
+                    workq.put(cid)
+            workq.task_done()
+
+    threads = [threading.Thread(target=worker_loop, args=(w,),
+                                name=f"s3-gcov-{w['i']}") for w in workers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if stop.is_set():
+        log(rd, "!! an S3 gcov worker stayed unhealthy after retries. The affected candidate "
+                "did not spend an attempt and remains resumable.")
+        return False
     if _stale:
         log(rd, f"  moved the {_stale} reach transcripts of old inputs into 3_test/reach/stale-stamp/ "
                 f"and measured again (the builder, the lab or the S2 answer changed after them)")
     feedback(rd, "s3", rd / "3_test/reach")
+    _reach = [json.loads(p.read_text()) for p in (rd / "3_test/reach").glob("*.json")]
+    _bg_n = sum(1 for r in _reach if (r.get("background_order") or {}).get("passed"))
+    log(rd, f"  no-traffic expected-order accidental matches {_bg_n}/{len(_reach)} "
+            f"({(_bg_n / len(_reach)) if _reach else 0:.3f})")
     mark(rd, "s3")
     log(rd, "bringing the gcov lab down - S4 does not use coverage and "
             "the two KASAN labs need the memory")
@@ -608,7 +672,7 @@ def s3_discarded(rd):
     out = set()
     for r in jl(rd / "3_test/gate/given_up.jsonl"):
         cid = r.get("cand_id")
-        if r.get("kind") != "DISCARD" or not cid:
+        if r.get("kind") not in ("DISCARD", "discard") or not cid:
             continue
         if logged_stamp(r.get("attempts")) != attempt_stamp(rd, cid):
             continue
@@ -627,6 +691,10 @@ def s4_harness_sha(rd, cid):
 def reach_hit(r):
     return [t.get("fn") for t in (r.get("targets") or [])
             if isinstance(t, dict) and t.get("reached")]
+
+
+def s3_has_s4_signal(r):
+    return bool(r.get("strong_signal") or r.get("line_passed") or reach_hit(r))
 
 
 def harness_prov_stale(rd, cid):
@@ -724,22 +792,6 @@ def s4_targets(rd):
                                    "shaken. The output is moved to _out_of_scope/",
                             "gate_why": ""})
             continue
-        _disc_admit = False
-        if r.get("cand_id") in disc:
-            if not r.get("drove_path"):
-                log(rd, f"  (x) {r.get('cand_id')} - S3 DISCARDed it and it never drove "
-                        f"the path once. It is not sent to S4")
-                skipped.append({"cand_id": r.get("cand_id"), "gate": r.get("gate"),
-                                "kernels": kerns_of(r),
-                                "queue": "diag",
-                                "why": "S3 DISCARDed it and it never drove the path "
-                                       "once - shaking it would have every variant die at the "
-                                       "same place (it goes to the diagnosis strands)",
-                                "gate_why": str(r.get("gate_why") or "")[:300]})
-                continue
-            _disc_admit = True
-            log(rd, f"  (o) {r.get('cand_id')} - S3 DISCARDed it but it drove part of the path "
-                    f"- sending it as a partial reach")
         kerns = r.get("oracle_kernel_needed") or []
         off = [k for k in kerns if not lab_enabled(k)]
         kerns = [k for k in kerns if lab_enabled(k)]
@@ -770,18 +822,14 @@ def s4_targets(rd):
                             "gate_why": str(r.get("gate_why") or "")[:300]})
             continue
         gate = r.get("gate")
-        if gate == "pass":
-            reach = "full"
-        elif r.get("server_unresponsive") or r.get("drove_path"):
-            reach = "partial"
-        else:
+        if gate not in ("pass", "order_unconfirmed"):
             skipped.append({"cand_id": r.get("cand_id"), "gate": gate,
                             "kernels": kerns,
                             "queue": "diag",
-                            "why": "the harness did not drive the path at all - shaking it would have "
-                                   "every variant die at the same place",
+                            "why": "S4 accepts only S3 pass or a best request that reached L4 with order_unconfirmed",
                             "gate_why": str(r.get("gate_why") or "")[:300]})
             continue
+        reach = "full"
         _h4 = s4_harness_sha(rd, r["cand_id"])
         _hr = (r.get("_stamp") or {}).get("harness_sha256")
         if _h4 and _hr and _h4 != _hr:
@@ -802,7 +850,7 @@ def s4_targets(rd):
                             "gate_why": str(r.get("gate_why") or "")[:300]})
             continue
         _hit = reach_hit(r)
-        if not _hit:
+        if not s3_has_s4_signal(r):
             skipped.append({"cand_id": r.get("cand_id"), "gate": gate,
                             "kernels": kerns,
                             "queue": "diag",
@@ -814,8 +862,6 @@ def s4_targets(rd):
             continue
         for k in kerns:
             out.append((r["cand_id"], k, reach))
-            if _disc_admit:
-                admitted.append(f"{r['cand_id']}.{k}")
     _seen = {r for r in (json.loads(p.read_text()).get("cand_id")
                          for p in (sorted(d.glob("*.json")) if d.is_dir() else []))
              if r}
@@ -882,6 +928,12 @@ def lab(rd, act, which, quiet=False):
               cwd=PREP / "vm", check=False, quiet=quiet)[0]
 
 
+def lab_worker(rd, act, which, worker, quiet=False):
+    return sh(rd, ["bash", PREP / "vm/run-lab.sh", act, which],
+              cwd=PREP / "vm", env={"LAB_WORKER_ONLY": str(worker)},
+              check=False, quiet=quiet)[0]
+
+
 def lab_up(rd, kerns):
     up = [k for k in kerns if lab(rd, "up", k, quiet=True) == 0]
     if up and GRACE_WAIT:
@@ -908,7 +960,7 @@ S4_BUDGET_MUL = float(os.environ.get("S4_BUDGET_MUL", "2"))
 
 def s4_budget_default():
     try:
-        m = re.search(r'^S4_BUDGET_MIN="\$\{S4_BUDGET_MIN:-([0-9]+)\}"',
+        m = re.search(r'^CANDIDATE_LIMIT_S="\$\{CANDIDATE_LIMIT_S:-([0-9]+)\}"',
                       (S4 / "bin/fuzz.sh").read_text(), re.M)
     except OSError:
         return None
@@ -930,30 +982,25 @@ def s4_budget(val, mul, default=None):
     return max(1, int(base * m))
 
 
+def s4_outer_timeout(candidate_seconds, confirm_seconds=900):
+    try:
+        return int(float(str(candidate_seconds).strip())) + int(confirm_seconds) + 120
+    except (TypeError, ValueError):
+        return None
+
+
 def s4_one(rd, cid, kern, limit=None, rng_seed="0", logfile=None, worker=0,
            reach="full"):
-    _act = remeasure(rd).get(cid)
     _env2 = {}
-    if _act in ("more_budget", "s4_axis"):
-        _d = s4_budget_default()
-        if _d:
-            _env2 = {"S4_BUDGET_MIN": str(
-                s4_budget(os.environ.get("S4_BUDGET_MIN"), S4_BUDGET_MUL,
-                          default=_d))}
-        else:
-            log(rd, "  could not read the default budget of fuzz.sh - it is not raised")
-        limit = s4_budget(limit, S4_BUDGET_MUL, default=S4_LIMIT)
-    _mins = (_env2.get("S4_BUDGET_MIN") or os.environ.get("S4_BUDGET_MIN")
-             or s4_budget_default())
-    try:
-        _to = int(float(str(_mins).strip())) * 120
-    except (TypeError, ValueError):
-        _to = None
+    _seconds = os.environ.get("CANDIDATE_LIMIT_S") or s4_budget_default() or "900"
+    _confirm = int(os.environ.get("CONFIRM_LIMIT_S") or 900)
+    _to = s4_outer_timeout(_seconds, _confirm)
     return sh(rd, ["bash", S4 / "bin/fuzz.sh", cid, kern],
               env={"GEN": str(rd / "2_gen"), "TEST": str(rd / "3_test"),
                    "OUT": str(rd / "4_fuzz"), "LIMIT": str(limit or S4_LIMIT),
-                   "RNG_SEED": str(rng_seed), **_env2,
-                   "S4_REACH": reach,
+                   "ROUND_DIR": str(rd),
+                   "RNG_SEED": str(rng_seed), "CANDIDATE_LIMIT_S": str(_seconds),
+                   "CONFIRM_LIMIT_S": str(_confirm), **_env2,
                    "LAB_WORKER": str(worker)},
               check=False, logfile=logfile, timeout=_to)[0]
 
@@ -1005,7 +1052,7 @@ def run_lanes(rd, lanes, failed):
         log(rd, f"  !! the lane {tag} stopped on an exception: {type(e).__name__}: {e}")
         for c2, _r2 in c:
             if not (rd / "4_fuzz/fuzz" / f"{c2}.{k}.json").is_file():
-                s4_result(rd, c2, k, "not_reproduced",
+                s4_result(rd, c2, k, "unjudged",
                           f"the lane stopped on an exception - a run failure "
                           f"({type(e).__name__}: {str(e)[:120]})")
 
@@ -1113,7 +1160,16 @@ def s4_stale(rd, cid, kern):
 
 def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
     lf = rd / "4_fuzz" / f"s4.{tag or kern}.log"
+    facility_failures = 0
+    boot_fail_max = int(os.environ.get("S4_BOOT_FAIL_MAX", "3"))
     for i, (cid, reach) in enumerate(pairs):
+        _halt = s4_halt(rd)
+        if _halt:
+            log(rd, f"  !! stop mark before {cid}×{kern}: {_halt}")
+            for c2, _r2 in pairs[i:]:
+                s4_result(rd, c2, kern, "unjudged",
+                          f"the whole lab facility was halted before this pair: {_halt}")
+            return
         res = rd / "4_fuzz/fuzz" / f"{cid}.{kern}.json"
         if res.is_file():
             _st = s4_stale(rd, cid, kern)
@@ -1145,14 +1201,14 @@ def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
             lab(rd, "down", kern)
             lab_up(rd, [kern])
             rc = s4_one(rd, cid, kern, logfile=lf, worker=worker, reach=reach)
-        if rc in (3, 4):
+        if rc == 3:
             failed.append({"kernel": kern, "cand_id": cid,
-                           "why": f"the facility check failed (rc={rc}) - rc 4 means the lab "
-                                  "could not be reached and rc 3 means the export fixtures are "
-                                  "missing. "
+                           "why": "the facility check failed (rc=3): export fixtures are missing. "
                                   f"Run `bash {PREP}/vm/run-lab.sh up {kern}` "
                                   "first"})
-            log(rd, f"  !! {kern}/{tag or kern}: the facility is not ready - the remaining "
+            why = f"{kern} export fixtures are missing (rc=3); this affects the whole lab"
+            s4_halt(rd, why)
+            log(rd, f"  !! {kern}/{tag or kern}: the whole facility is not ready - the remaining "
                     f"{len(pairs) - i} pairs of this lane are not run. "
                     f"For the reason see {lf.name}")
             for c2, _r2 in pairs[i:]:
@@ -1160,23 +1216,36 @@ def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
                           f"the facility was not ready, so this lane ({tag or kern}) was folded - "
                           f"it was not shaken (a run failure). See `4_fuzz/{lf.name}`")
             return
+        if rc != 4 or res.is_file():
+            facility_failures = 0
+        if rc == 4 and not res.is_file():
+            facility_failures += 1
+            s4_result(rd, cid, kern, "unjudged",
+                      f"the {kern} lab could not be reached after retry (rc=4); "
+                      f"facility failure {facility_failures}/{boot_fail_max}")
+            if facility_failures >= boot_fail_max:
+                why = (f"the {kern} lab could not be reached for {facility_failures} "
+                       "consecutive pairs")
+                failed.append({"kernel": kern, "cand_id": cid, "why": why})
+                s4_halt(rd, why)
+                for c2, _r2 in pairs[i + 1:]:
+                    s4_result(rd, c2, kern, "unjudged",
+                              f"the whole lab facility was halted: {why}")
+                return
+            lab(rd, "down", kern)
+            lab_up(rd, [kern])
+            continue
         if not res.is_file():
             log(rd, f"  !! {cid}×{kern} - fuzz.sh could not write a result (rc={rc}). "
-                    f"Writing it down as 'it could not run'")
+                    f"Writing down only this pair as 'it could not run'; the lane continues")
             s4_result(rd, cid, kern, "unjudged",
                       f"fuzz.sh could not write a result (rc={rc}) - it is a run failure. "
                       f"Whether the shaking finished or not, **it is not a verdict**. "
                       f"See `4_fuzz/{lf.name}`")
-            s4_halt(rd, f"{cid}×{kern} finished shaking but could not write a result "
-                        f"(rc={rc}). See `4_fuzz/{lf.name}`")
-            log(rd, f"  (!) a pair came up that could not write a result - **no new pair is started** "
-                    f". The remaining {len(pairs) - i - 1} pairs are written down as 'did not run' "
-                    f"")
-            for c2, _r2 in pairs[i + 1:]:
-                s4_result(rd, c2, kern, "unjudged",
-                          f"the previous pair ({cid}) could not write a result, so the lane was folded - "
-                          f"it was not shaken")
-            return
+            lab(rd, "down", kern)
+            lab_up(rd, [kern])
+            continue
+        facility_failures = 0
 
 
 def s4_result(rd, cid, kern, verdict, why, limits=(), run_state="run failed"):
@@ -1186,19 +1255,18 @@ def s4_result(rd, cid, kern, verdict, why, limits=(), run_state="run failed"):
         "cand_id": cid, "kernel": kern, "at": now(),
         "verdict": verdict, "run_state": run_state, "verdict_why": why,
         "limits": list(limits),
-        "mutations": {"run": 0, "skipped_static_check": 0, "runner_failed": 0,
-                      "drove_path": 0, "oracle_failed": 0, "hit_at": None},
+        "executions": {"run": 0, "skipped_static_check": 0, "runner_failed": 0,
+                       "drove_path": 0, "oracle_failed": 0, "hit_at": None},
         "report_counts": {"target": 0, "in_scope": 0, "out_of_scope": 0},
         "target_reports": [], "in_scope_reports": [], "out_of_scope_reports": [],
     }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
 def s4_block(rd, cid, kern, limits):
-    s4_result(rd, cid, kern, "not_reproduced",
-              "the harness could not express this candidate's race, so it was not shaken (a run failure). "
-              "Of the two verdicts this pipeline writes it is 'not reproduced', and the reason is a run failure.",
-              limits)
-    log(rd, f"  (pause) {cid}×{kern} - it is not shaken (not reproduced / a run failure)")
+    s4_result(rd, cid, kern, "not_run",
+              "the harness could not express this candidate's race, so S4 did not run",
+              limits, run_state="not run")
+    log(rd, f"  (pause) {cid}×{kern} - it is not shaken (not_run)")
     for l in limits:
         log(rd, f"      {l.get('kind')}: {str(l.get('why'))[:150]}")
 
@@ -1215,9 +1283,7 @@ def s4_halt(rd, why=None):
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({
         "at": now(), "why": why,
-        "_why": "a pair came up that finished shaking and still could not write a result - the remaining "
-                "pairs die at the same place. Fix it, remove this file and start again "
-                ".",
+        "_why": "the whole lab facility failed, not one candidate pair. Fix it, remove this file and resume.",
     }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return why
 
@@ -1453,6 +1519,11 @@ def run_rederive(rd):
     return True
 
 
+def s4_execution_count(row):
+    stats = row.get("executions") or row.get("mutations") or {}
+    return int(stats.get("run", stats.get("executions", 0)) or 0)
+
+
 def write_result(rd):
     st = state(rd)
     n = st["round"]
@@ -1460,11 +1531,14 @@ def write_result(rd):
              for p in sorted((rd / "3_test/reach").glob("*.json"))] \
         if (rd / "3_test/reach").is_dir() else []
     fuzz = [json.loads(p.read_text())
-            for p in sorted((rd / "4_fuzz/fuzz").glob("*.json"))] \
+            for p in sorted((rd / "4_fuzz/fuzz").glob("*.json"))
+            if p.name.count(".") == 2] \
         if (rd / "4_fuzz/fuzz").is_dir() else []
     unver = jl(rd / "1_llm/pool/unverifiable.jsonl")
 
     import collections
+    def execution_stats(row):
+        return row.get("executions") or row.get("mutations") or {}
     def _inputs():
         rows = []
         for sub in ("3_test/reach", "3_test/run", "3_test/judge", "4_fuzz/fuzz",
@@ -1526,32 +1600,33 @@ def write_result(rd):
     except Exception:
         _same = {}
 
+    _scope4 = _O4.in_scope_fns()
+    _rejudged = []
+    for _f in fuzz:
+        _hp = rd / "2_gen/harness" / f"{_f.get('cand_id')}.json"
+        try:
+            _h = json.loads(_hp.read_text()) if _hp.is_file() else {}
+            _pref = _O4.kernel_prefixes(_f.get("kernel"))
+            _f = _O4.rejudge_result(_f, _h, _bg_heads, _scope4, _pref)
+        except Exception as _e:
+            raise RuntimeError(f"could not rejudge {_f.get('cand_id')}×{_f.get('kernel')}: {_e}")
+        _rejudged.append(_f)
+    fuzz = _rejudged
+
     def _is_bg(r):
-        if r.get("background_why"):
-            return r["background_why"]
-        if str(r.get("variant")) == "baseline":
-            return "it was already in the baseline dmesg from before the run - this pair did not produce it"
-        if not _O4.freq_bg_ok(r.get("report_class") or "",
-                              bool(r.get("target_hit"))):
-            return ""
-        c = _bg_heads.get(_O4.norm_head(r.get("head")))
-        if c:
-            return (f"it fired with the same head line under {len(c)} different candidates "
-                    f"at a place that is not the target - the kernel produces it all the time")
-        return ""
+        return _O4.result_background_why(r, _bg_heads)
 
     def _tgt_reports(f):
-        return [r for r in (f.get("target_reports") or []) if not _is_bg(r)]
+        return _O4.result_target_reports(f, _bg_heads)
 
     def _ins_reports(f):
-        return [r for r in (f.get("in_scope_reports") or []) if not _is_bg(r)]
+        return _O4.result_in_scope_reports(f, _bg_heads)
 
     def _bg_reports(f):
-        return ([(r, _is_bg(r))
-                 for k in ("target_reports", "in_scope_reports")
-                 for r in (f.get(k) or []) if _is_bg(r)]
-                + [(r, r.get("background_why") or "it was classified as background")
-                   for r in (f.get("background_reports") or [])])
+        return _O4.result_background_reports(f, _bg_heads)
+
+    def _attribution(f):
+        return _O4.result_attribution(f, _bg_heads)
 
     def _oracle_kinds(cid):
         for p, src in ((rd / "2_gen/harness" / f"{cid}.json", ""),
@@ -1634,24 +1709,82 @@ def write_result(rd):
             _n_s1 = int(json.loads(_si.read_text())["n"])
         except Exception:
             pass
-    _n_park = len(jl(rd / "2_gen/parked/parked.jsonl"))
-    _n_skip = len(jl(rd / "2_gen/out/gen_prompts/skipped.jsonl"))
+    _fuzz_cids = {f.get("cand_id") for f in fuzz}
+    _parked_by_id = {r.get("cand_id"): r
+                     for r in jl(rd / "2_gen/parked/parked.jsonl") if r.get("cand_id")}
+    _parked = [r for cid, r in sorted(_parked_by_id.items()) if cid not in _fuzz_cids]
+    _n_park = len(_parked)
+    _n_hlang = sum(1 for r in _parked if r.get("why") == "harness_language_missing")
+    _harness_cids = {p.stem for p in (rd / "2_gen/harness").glob("*.json")}
+    _ready_cids = {r.get("cand_id") for r in jl(rd / "1_llm/pool/export/for_s2.jsonl")}
+    _merge_manifest = {}
+    _merge_path = rd / "1_llm/merge/manifest.json"
+    if _merge_path.is_file():
+        _merge_manifest = json.loads(_merge_path.read_text())
+    _merge_by_rep = {g.get("representative"): g for g in _merge_manifest.get("groups") or []}
+    _merge_pre = int(_merge_manifest.get("pre_count") or len(_ready_cids))
+    _merge_post = int(_merge_manifest.get("post_count") or len(_ready_cids))
+    _off_cids = {p.stem for p in (rd / "off_profile").glob("*.json")}
+    _skip_by_id = {r.get("cand_id"): r
+                   for r in jl(rd / "2_gen/out/gen_prompts/skipped.jsonl") if r.get("cand_id")}
+    _dropped = [r for cid, r in sorted(_skip_by_id.items())
+                if cid not in (_fuzz_cids | _harness_cids | set(_parked_by_id)
+                               | _ready_cids | _off_cids)]
+    _n_skip = len(_dropped)
     _n_off = len(list((rd / "off_profile").glob("*.json")))         if (rd / "off_profile").is_dir() else 0
     _n_prompt = len(list((rd / "2_gen/out/gen_prompts").glob("*.md"))) \
         if (rd / "2_gen/out/gen_prompts").is_dir() else 0
     _n_harn = len(list((rd / "2_gen/harness").glob("*.json"))) \
         if (rd / "2_gen/harness").is_dir() else 0
+    _build_rejects = [json.loads(p.read_text())
+                      for p in (rd / "2_gen/out/build").glob("*.json")]
+    _build_by = collections.Counter(r.get("category") or "static_rejection"
+                                    for r in _build_rejects)
+    _card_review = {}
+    _card_review_path = rd / "1_llm/card_review/summary.json"
+    if _card_review_path.is_file():
+        _card_review = json.loads(_card_review_path.read_text())
     _n_reach = len(reach)
     _n_pass = sum(1 for r in reach if r.get("gate") == "pass")
+    _n_order_unconfirmed = sum(1 for r in reach if r.get("gate") == "order_unconfirmed")
+    _n_strong = sum(1 for r in reach if r.get("strong_signal"))
+    _s3_terminal = jl(rd / "3_test/gate/given_up.jsonl")
+    _n_s3_hlang = sum(1 for r in _s3_terminal
+                      if r.get("kind") == "harness_language_missing")
+    _n_discard = sum(1 for r in _s3_terminal if r.get("kind") in ("discard", "DISCARD"))
+    _n_cap = sum(1 for r in _s3_terminal if r.get("kind") == "cap_reached")
+    _cap_to_s4 = sum(1 for r in _s3_terminal
+                     if r.get("kind") == "cap_reached" and
+                     any(x.get("cand_id") == r.get("cand_id") and
+                         (x.get("gate") in ("pass", "order_unconfirmed") or
+                          x.get("strong_signal")) for x in reach))
+    _background_paths = [(r.get("cand_id"), row)
+                         for r in reach for row in r.get("background_paths") or []]
+    _n_judge_invalid = sum(
+        1 for path in (rd / "3_test/gate").glob("*.jsonl")
+        for row in jl(path) if row.get("gate") == "judge_invalid")
     _n_s4 = len(fuzz)
-    _n_rep = sum(1 for f in fuzz
-                 if f.get("verdict") == "reported"
-                 and (_tgt_reports(f) or f.get("assert_reports")))
+    _not_run = [f for f in fuzz if f.get("verdict") == "not_run"]
+    _s2_not_run = [r for r in jl(rd / "2_gen/parked/not_run.jsonl")
+                   if r.get("kind") == "concurrency_inexpressible"]
+    _ran_pairs = [f for f in fuzz if s4_execution_count(f)]
+    _n_rep = sum(1 for f in fuzz if _attribution(f) == "target")
     _n_bgp = sum(1 for f in fuzz if _bg_reports(f))
-    _n_exec = sum((f.get("mutations") or {}).get("executions", 0) for f in fuzz)
-    _n_drove = sum((f.get("mutations") or {}).get("drove_path", 0) for f in fuzz)
+    _n_exec = sum(s4_execution_count(f) for f in fuzz)
+    _n_drove = sum(execution_stats(f).get("drove_path", 0) for f in fuzz)
     unjudged = [f for f in fuzz if f.get("verdict") == "unjudged"]
     nofire = [f for f in fuzz if f.get("run_state") == "oracle did not fire"]
+    _known_verdicts = {"reported", "not_reproduced", "exhausted", "blocked", "error",
+                       "unjudged", "crashed", "not_run"}
+    _unknown_verdicts = sorted({str(f.get("verdict")) for f in fuzz
+                                if f.get("verdict") not in _known_verdicts})
+    assert not _unknown_verdicts, f"unknown S4 verdicts: {_unknown_verdicts}"
+    assert len(fuzz) == sum(1 for f in fuzz if f.get("verdict") in _known_verdicts)
+    _verdict_partition = collections.Counter(f.get("verdict") for f in fuzz)
+    assert sum(_verdict_partition.values()) == _n_s4, \
+        "the S4 verdict partition does not match the result-file count"
+    assert not ({r.get("cand_id") for r in _parked} & _fuzz_cids), \
+        "held-back candidates also have S4 results"
     _oos = [c for c in jl(rd / "1_llm/pool/candidates.jsonl")
             if str(c.get("state") or "").startswith("out of scope(S0 narrowing)")]
     if _oos:
@@ -1669,16 +1802,38 @@ def write_result(rd):
           "| stage | count |",
           "|---|---|",
           f"| candidates S1 sent down in this run (the S2 input) | {_n_s1} |",
+           f"| S1 candidates before whole-pool merge | {_merge_pre} |",
+           f"| S1 representatives after whole-pool merge | {_merge_post} |",
+          f"| S1 card corrections | {sum((_card_review.get('corrections') or {}).values())} |",
+          f"| S1 card prose warnings | {sum((_card_review.get('warnings') or {}).values())} |",
+          f"| S1 card repair calls / succeeded / failed | "
+          f"{(_card_review.get('repairs') or {}).get('attempted', 0)} / "
+          f"{(_card_review.get('repairs') or {}).get('succeeded', 0)} / "
+          f"{(_card_review.get('repairs') or {}).get('failed', 0)} |",
+          *[f"| S1 card rejected after repair: {kind} | {n} |"
+            for kind, n in sorted((_card_review.get('final_rejections') or {}).items())],
           f"| ready left for the next run (for_s2 now) | {_n_ready} |",
           f"| held back by S2 (a kernel this round does not run) | {_n_park} |",
+          f"| held back: harness language missing (pipeline gap, not a hypothesis failure) | {_n_hlang} |",
           f"| outside the target profile (RDMA · an IP or link layer outside the default profile - not a failure) "
           f"| {_n_off} |",
           f"| dropped by S2 (the harness language cannot write it) | {_n_skip} |",
+          *[f"| S2 refused: {kind} | {n} |" for kind, n in sorted(_build_by.items())],
+          f"| S2 not run (NLM-only concurrency, after assembly and before S3) | {len(_s2_not_run)} |",
           f"| S2 prompts | {_n_prompt} |",
           f"| **S2 harnesses** | **{_n_harn}** |",
           f"| S3 reach measurements | {_n_reach} |",
           f"| S3 whole path reached (gate=pass) | {_n_pass} |",
-          f"| **candidate x kernel S4 really tested** | **{_n_s4}** |",
+          f"| S3 trigger line reached, order unconfirmed (sent to S4) | {_n_order_unconfirmed} |",
+          f"| S3 harness language missing (pipeline gap, not a hypothesis failure) | {_n_s3_hlang} |",
+          f"| S3 discarded by cited judge evidence | {_n_discard} |",
+          f"| S3 attempt cap reached (of which sent to S4 through best L4) | "
+          f"{_n_cap} ({_cap_to_s4} to S4) |",
+          f"| S3 judge outputs rejected by machine validation | {_n_judge_invalid} |",
+          f"| S3 strong signals sent to S4 regardless of reach | {_n_strong} |",
+          f"| **S4 candidate x kernel result files** | **{_n_s4}** |",
+          f"| **candidate x kernel S4 really tested** | **{len(_ran_pairs)}** |",
+          f"| S4 not run (`concurrency_inexpressible`) | {len(_not_run)} |",
           f"| the S4 verdict - not reproduced (ran / run failed) | "
           f"{sum(1 for f in fuzz if _nr(f) and _rs(f) == 'ran')} / "
           f"{sum(1 for f in fuzz if _nr(f) and _rs(f) == 'run failed')} |",
@@ -1686,9 +1841,7 @@ def write_result(rd):
           f"| {len(nofire)} |",
           f"| S4 runs · of which drove the path | {_n_exec} · {_n_drove} |",
           f"| **target reports** | **{_n_rep}** |",
-          f"| pairs that could not be told because the injection did not fire | {len(unjudged)} |",
-          f"| of those, **needs fault injection** | "
-          f"{sum(1 for f in fuzz if f.get('verdict') == 'reported' and f.get('fault_injected'))} |",
+           f"| pairs with an indeterminate verdict | {len(unjudged)} |",
           f"| pairs with a report told apart as background noise (taken out of target) | {_n_bgp} |",
           ""]
     if _n_s4 and not _n_exec:
@@ -1698,18 +1851,26 @@ def write_result(rd):
         L += ["**it never drove the path once.** The absence of a report is "
               "not a refutation.", ""]
 
-    rep = [f for f in fuzz
-           if f.get("verdict") == "reported"
-           and (_tgt_reports(f) or f.get("assert_reports"))]
-    rep_inj = [f for f in rep if f.get("fault_injected")]
-    rep_plain = [f for f in rep if not f.get("fault_injected")]
-    bg_only = [f for f in fuzz
-               if f.get("verdict") == "reported" and not _tgt_reports(f)
-               and not f.get("assert_reports")]
+    if _background_paths:
+        L += ["## Background-start paths (supporting evidence only)", "",
+              "These paths begin at a source-registered workqueue/timer callback. "
+              "They are recorded but are not required for L3 when another remote path exists.", "",
+              "| candidate | path | observed | registration evidence |",
+              "|---|---|---:|---|"]
+        for _cid, _row in _background_paths:
+            _ev = _row.get("evidence") or {}
+            L.append(f"| `{_cid}` | `{_row.get('path')}` | "
+                     f"{'yes' if _row.get('observed') else 'no'} | "
+                     f"`{_ev.get('file')}:{_ev.get('line')}` |")
+        L += [""]
+
+    rep = [f for f in fuzz if _attribution(f) == "target"]
+    bg_only = [f for f in fuzz if _attribution(f) == "background"]
     crashed = [f for f in fuzz if f.get("verdict") == "crashed"]
 
     notrep = [f for f in fuzz if _nr(f)]
     errored = [f for f in notrep if _rs(f) == "run failed"]
+    assert len(rep) == _n_rep, "the displayed target-report list does not match its total"
     s4_missing = {}
     _mp = rd / "4_fuzz/missing.json"
     if _mp.is_file():
@@ -1740,9 +1901,9 @@ def write_result(rd):
               "KASAN report this is a result in itself - a service was stopped "
               "from remote. This is what a person should look at first.", ""]
         for f in crashed:
-            m = f.get("mutations") or {}
+            m = execution_stats(f)
             L += [f"### {f['cand_id']} × {f['kernel']}  (crashed)", "",
-                  f"it died at variant {m.get('hit_at')} of {m.get('run', 0)}. "
+                  f"it died at execution {m.get('hit_at')} of {m.get('repeats', m.get('run', 0))}. "
                   f"The reason: {str(f.get('verdict_why') or '')[:300]}",
                   "",
                   "**the reproduction material**: "
@@ -1762,16 +1923,14 @@ def write_result(rd):
                   "If S4 took this candidate, it confirms it with a reboot and dmesg - "
                   "see the S4 section below.", ""]
 
-    _parked = jl(rd / "2_gen/parked/parked.jsonl")
     if _parked:
         _byk = collections.defaultdict(list)
         for _s in _parked:
-            _byk[",".join(_s.get("kernels_needed") or ["?"])].append(
+            _byk[",".join(_s.get("kernels_needed") or [str(_s.get("why") or "no runnable kernel")])].append(
                 _s.get("cand_id"))
         L += ["## Held back - candidates this round did not run", "",
-              f"{len(_parked)} of them. This round did not run the kernel their oracle requires "
-              "(`kernels.*.enabled` in `lab.json`). **No harness was made "
-              "and nothing was measured** - it is not that there is no report but that it was not run, "
+              f"{len(_parked)} of them after removing candidates that have an S4 result. "
+              "**No S4 result exists for these candidates** - it is not that there is no report but that it was not run, "
               "and **it is not a refutation.**", ""]
         for _k in sorted(_byk):
             L += [f"- `{_k}` {len(_byk[_k])}: "
@@ -1780,10 +1939,6 @@ def write_result(rd):
               "the reason is written per candidate in `2_gen/parked/parked.jsonl`. "
               "A round that turns that kernel on has to pick them up.", ""]
     L += ["## Final - the kernel reports", ""]
-    if rep_inj:
-        L += [f"of the {len(rep)} reports, **{len(rep_inj)} fired with a fault injection "
-              f"set up** (each section below says so). The ones that fired with no injection are "
-              f"{len(rep_plain)} - the two lines are not mixed.", ""]
     if not rep:
         _why_empty = []
         if crashed:
@@ -1799,22 +1954,21 @@ def write_result(rd):
               + (f"  (but {' · '.join(_why_empty)})"
                  if _why_empty else ""), "",
               "**It does not mean there is no vulnerability** - it means it did not reproduce with "
-              "this round's harnesses and set of variants.", ""]
+              "this round's exact S2 seed executions.", ""]
     for f in rep:
+        _mg = _merge_by_rep.get(f["cand_id"]) or {}
         L += [f"### {f['cand_id']} × {f['kernel']}"
               + ("  (a partial reach)" if _reach.get(_pair(f)) == "partial" else ""), "",
-              f"it fired at variant {f['mutations']['hit_at']} of {f['mutations']['run']}."
+              f"it fired at execution {execution_stats(f).get('hit_at')} of {execution_stats(f).get('run')}."
               + ("  **It did not drive the whole declared path, but the report fired** - "
                  "a report that fired is valid in itself."
                  if _reach.get(_pair(f)) == "partial" else ""),
               "",
               "```"]
-        if f.get("fault_injected"):
-            for _p in (f.get("fault_injection") or []):
-                L += [f"**Needs fault injection** - it fired with {_p.get('error')} put into the "
-                      f"{_p.get('nth')}th call of {_p.get('how')} `{_p.get('target')}` "
-                      f"(times=1, not set up on the control). The basis: "
-                      f"{_p.get('spec')}", ""]
+        if _mg.get("merged_from"):
+            L += ["Inherited by merged members: "
+                  + ", ".join(f"`{x}`" for x in _mg["merged_from"]),
+                  f"Merge reason: {_mg.get('reason')}", ""]
         for r in _tgt_reports(f):
             L += [r["head"], f"  the target function it hit: {r.get('target_hit')}"]
         for r in (f.get("assert_reports") or []):
@@ -1851,8 +2005,8 @@ def write_result(rd):
                   "and no report fired. The verdict is `not reproduced` but it is "
                   "**not a refutation** - what happens with the whole path driven is unknown.", ""]
             for f in part_quiet:
-                m = f.get("mutations") or {}
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` {m.get('run', 0)} variant runs "
+                m = execution_stats(f)
+                L.append(f"- `{f['cand_id']}×{f['kernel']}` {m.get('repeats', m.get('run', 0))} executions "
                          f"(of which {m.get('drove_path') or 0} drove the path)")
             L.append("")
         for s in (_rq.get("skipped") or []):
@@ -1879,7 +2033,7 @@ def write_result(rd):
         for f, r in _ar:
             t, c = (r.get("trigger") or {}), (r.get("control") or {})
             _kd = r.get("oracle_kind") or "assert"
-            L += [f"### {f['cand_id']} × {f['kernel']}  (variant {r.get('n')}, "
+            L += [f"### {f['cand_id']} × {f['kernel']}  (execution {r.get('n')}, "
                   f"the oracle `{_kd}`)", ""]
             if _kd == "leak":
                 L += [f"- kmemleak: {t.get('why')}  {t.get('counts')}"]
@@ -1919,7 +2073,7 @@ def write_result(rd):
         if _ai:
             L += ["### What looks like an inverted expression (not counted as a report)", ""]
             for f, r in _ai:
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` variant {r.get('n')}: "
+                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
                          f"the trigger satisfied it and **the control violated it** - it looks like the "
                          f"expression holds the defect condition rather than the expectation. The expression has to be fixed and "
                          f"told again")
@@ -1928,7 +2082,7 @@ def write_result(rd):
             L += ["### What the control refuted (not counted as a report)", ""]
             for f, r in _ac:
                 o = ((r.get("trigger") or {}).get("oracles") or [{}])[0]
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` variant {r.get('n')}: "
+                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
                          f"`{o.get('predicate')}` - both the trigger and the control violated it. "
                          f"**This input is not the cause**")
             L.append("")
@@ -1936,7 +2090,7 @@ def write_result(rd):
             L += ["### What could not be told", ""]
             for f, r in _au[:20]:
                 o = ((r.get("trigger") or {}).get("oracles") or [{}])[0]
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` variant {r.get('n')}: "
+                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
                          f"{str(o.get('why') or r.get('why'))[:160]}")
             L.append("")
 
@@ -1946,7 +2100,7 @@ def write_result(rd):
                           + [(x, False) for x in (f.get("in_scope_reports") or [])]):
             if _is_bg(r):
                 continue
-            nh = _O4.norm_head(r.get("head"))
+            nh = _O4.report_signature(r)
             cids = _same.get(nh)
             if not cids:
                 continue
@@ -1995,18 +2149,13 @@ def write_result(rd):
     L.append("")
 
     if unjudged:
-        L += ["## Pairs that could not be told because the injection did not fire", "",
-              f"{len(unjudged)} pairs. There was a fault injection specification but `times` did not go down "
-              "- either it did not go through that function or cache, or it did not get set up. "
-              "**It is not counted as 'not reproduced'.**", ""]
+        L += ["## Pairs whose oracle was indeterminate", "",
+              f"{len(unjudged)} pairs. The stored observations cannot support either a report or "
+              "'not reproduced' (for example, a probe field was constant, a control missed the path, "
+              "or the control missed the path).", ""]
         for f in unjudged:
-            fi = (f.get("fault_injection") or [{}])[0]
-            runs = f.get("fault_injection_runs") or {}
-            L.append(f"- `{f['cand_id']}×{f['kernel']}` — "
-                     f"{fi.get('how')} `{fi.get('target')}` "
-                     f"{fi.get('nth')}th/{fi.get('error')} · "
-                     f"fired {runs.get('fired', 0)} times · did not fire "
-                     f"{runs.get('not_fired', 0)} times")
+            detail = str(f.get("verdict_why") or "the oracle could not be judged")[:240]
+            L.append(f"- `{f['cand_id']}×{f['kernel']}` — {detail}")
         L.append("")
 
     try:
@@ -2131,19 +2280,38 @@ def write_result(rd):
     L.append("")
 
     ins = [(f, r) for f in fuzz for r in _ins_reports(f)]
-    L += ["## Reports that are not the target but are inside the S0 scope", ""]
-    if not ins:
+    _ins_by_sig = {}
+    for _f, _r in ins:
+        _sig = _O4.report_signature(_r)
+        _e = _ins_by_sig.setdefault(_sig, {"report": _r, "pairs": []})
+        _e["pairs"].append(f"{_f['cand_id']}×{_f['kernel']}")
+    L += ["## Final - in-scope findings (not the candidate target)", ""]
+    if not _ins_by_sig:
         L.append("None.")
     else:
-        L += [f"{len(ins)} of them. They are not our candidate's target but they are reports of "
-              "**remotely reachable code** - a person has to look at them.", ""]
-        for f, r in ins:
-            L.append(f"- `{f['cand_id']}×{f['kernel']}` variant {r['variant']}: "
-                     f"{r['head']}  (the in-scope function "
-                     f"{[h['fn'] for h in (r.get('scope_hit') or [])][:3]})")
+        L += [f"{len(_ins_by_sig)} head signatures across {len(ins)} pair reports. "
+              "The defect head is in S0 scope, but it does not match that candidate's target. "
+              "Signatures are deduplicated here; every pair remains in the rejudged JSON.", ""]
+        for _e in _ins_by_sig.values():
+            _r = _e["report"]
+            L.append(f"- `{_r['head']}` — pairs "
+                     + ", ".join(f"`{p}`" for p in sorted(set(_e["pairs"])))
+                     + f"; head functions {_r.get('head_fns') or []}")
     L.append("")
 
-    blk = [f for f in fuzz if _nr(f) and f.get("limits")]
+    callers = [(f, r) for f in fuzz for r in (f.get("caller_in_scope_reports") or [])]
+    L += ["## Reports with an in-scope caller only", ""]
+    if not callers:
+        L.append("None.")
+    else:
+        L += [f"{len(callers)} pair reports. Their defect head is outside S0 and only a caller is "
+              "inside S0, so they are not target or in-scope findings.", ""]
+        for f, r in callers:
+            L.append(f"- `{f['cand_id']}×{f['kernel']}`: `{r.get('head')}` — callers "
+                     f"{[h['fn'] for h in (r.get('caller_scope_hit') or [])][:4]}")
+    L.append("")
+
+    blk = [f for f in fuzz if f.get("verdict") == "not_run"]
     if blk:
         L += ["## Candidates that could not be shaken", "",
               f"{len(blk)} were not shaken **because the harness could not express that candidate's race**. "
@@ -2166,7 +2334,7 @@ def write_result(rd):
                      f"{str(f.get('verdict_why') or '')[:220]}")
         L += ["```", ""]
 
-    norc = sum((f.get("mutations") or {}).get("oracle_failed") or 0 for f in fuzz)
+    norc = sum(execution_stats(f).get("oracle_failed") or 0 for f in fuzz)
     if norc:
         L += ["## dmesg that could not be judged", "",
               f"the oracle **failed to run {norc} times.** For that many it is unknown whether a report fired - "
@@ -2181,7 +2349,8 @@ def write_result(rd):
           "```",
           f"S1  candidates -> sent down {len(jl(for_s2(rd)))} with a means of judging · "
           f"no means of verification {len(unver)} (1_llm/pool/unverifiable.jsonl)",
-          f"S3  measured {len(reach)} · passed {sum(1 for r in reach if r['gate']=='pass')}",
+          f"S3  measured {len(reach)} · passed {sum(1 for r in reach if r['gate']=='pass')} · "
+          f"order unconfirmed {sum(1 for r in reach if r.get('gate')=='order_unconfirmed')}",
           f"S4  candidate x kernel {len(fuzz)}"
           + (f" (partial reach {len(partial)})" if partial else "")
           + (f" · pairs taken although S3 DISCARDed them {len(_admitted)}"
@@ -2189,19 +2358,21 @@ def write_result(rd):
           + f" · reported {len(rep)}"
           f" · crashed {len(crashed)}"
           f" · not reproduced {len(notrep)}"
+          f" · not run {len(blk)}"
+          f" · indeterminate {len(unjudged)}"
           f" (ran {len(notrep) - len(errored)} / run failed {len(errored)})"
           + (f" · no result {len(s4_missing['missing'])}"
              if s4_missing.get("missing") else "")
           + (f"    (of {len(s4_missing.get('targets') or [])} targets)"
              if s4_missing.get("missing") else ""),
-          f"    {sum((f.get('mutations') or {}).get('run', 0) for f in fuzz)} variants"
+          f"    {sum(execution_stats(f).get('run', 0) for f in fuzz)} seed executions"
           f" -> runs "
-          f"{sum((f.get('mutations') or {}).get('executions') or (f.get('mutations') or {}).get('run', 0) for f in fuzz)}"
+          f"{sum(execution_stats(f).get('executions') or execution_stats(f).get('run', 0) for f in fuzz)}"
           f" (including the per-kernel trial repeats)",
           f"    of those runs, the ones that drove the path "
-          f"{sum((f.get('mutations') or {}).get('drove_path') or 0 for f in fuzz)} · "
+          f"{sum(execution_stats(f).get('drove_path') or 0 for f in fuzz)} · "
           f"run failed "
-          f"{sum((f.get('mutations') or {}).get('runner_failed', 0) for f in fuzz)}",
+          f"{sum(execution_stats(f).get('runner_failed', 0) for f in fuzz)}",
           "```", ""]
 
     _bs = rd / "4_fuzz/blocked_setup.json"
@@ -2236,6 +2407,17 @@ def write_result(rd):
         if not _p.is_file():
             continue
         _rows = jl(_p)
+        if _p == rd / "3_test/gate/given_up.jsonl":
+            _language = [r for r in _rows
+                         if r.get("kind") == "harness_language_missing"]
+            _rows = [r for r in _rows
+                     if r.get("kind") != "harness_language_missing"]
+            if _language:
+                _losses.append((
+                    "S3 harness language missing (pipeline gap, not a hypothesis failure)",
+                    _language,
+                    "the remote request cannot be represented by the current harness language",
+                    _p.relative_to(rd)))
         if _rows:
             _losses.append((_lbl, _rows, _how, _p.relative_to(rd)))
     if _losses or s4_missing.get("missing"):
@@ -2274,6 +2456,146 @@ def write_result(rd):
 
     (rd / "RESULT.md").write_text("\n".join(L), encoding="utf-8")
     print(f"→ {rd / 'RESULT.md'}")
+
+
+def _link_rejudge_inputs(src, out):
+    for name in ("1_llm", "2_gen", "3_test", "off_profile", "template", "unverifiable"):
+        p = src / name
+        if p.exists():
+            (out / name).symlink_to(p.resolve(), target_is_directory=p.is_dir())
+    for name in ("round.json", "tokens.jsonl"):
+        p = src / name
+        if p.is_file():
+            (out / name).symlink_to(p.resolve())
+    f4 = out / "4_fuzz"
+    f4.mkdir()
+    for name in ("mut", "reach_quality.json", "missing.json", "blocked_setup.json",
+                 "lab_signatures.json", "scope_caches.json"):
+        p = src / "4_fuzz" / name
+        if p.exists():
+            (f4 / name).symlink_to(p.resolve(), target_is_directory=p.is_dir())
+    (f4 / "fuzz").mkdir()
+
+
+def _legacy_background(raw, oracle4):
+    import collections
+    seen = collections.defaultdict(set)
+    for f in raw:
+        cid = f.get("cand_id")
+        for key in ("in_scope_reports", "out_of_scope_reports", "background_reports"):
+            for r in f.get(key) or []:
+                cls = r.get("report_class") or ""
+                if cls not in oracle4.FREQ_BG_CLASSES:
+                    continue
+                seen[oracle4.norm_head(r.get("head"))].add(cid)
+    return {h: sorted(c) for h, c in seen.items() if len(c) >= oracle4.BG_MIN}
+
+
+def _rejudge_stats(rows, oracle4, legacy=False):
+    bg = _legacy_background(rows, oracle4) if legacy else {}
+    target, background, in_scope, not_run, indeterminate = set(), set(), {}, set(), set()
+    for f in rows:
+        pair = f"{f.get('cand_id')}×{f.get('kernel')}"
+        def old_why(r):
+            if r.get("background_why") or str(r.get("variant")) == "baseline":
+                return True
+            cls = r.get("report_class") or ""
+            eligible = cls == "kcsan" or (cls == "warning" and not r.get("target_hit"))
+            return bool(eligible and bg.get(oracle4.norm_head(r.get("head"))))
+        if legacy:
+            tr = [r for r in (f.get("target_reports") or []) if not old_why(r)]
+            br = [r for key in ("target_reports", "in_scope_reports", "background_reports")
+                  for r in (f.get(key) or []) if old_why(r)]
+            ins = [r for r in (f.get("in_scope_reports") or []) if not old_why(r)]
+        else:
+            tr = f.get("target_reports") or []
+            br = f.get("background_reports") or []
+            ins = f.get("in_scope_reports") or []
+        if f.get("verdict") == "reported" and tr:
+            target.add(pair)
+        if br:
+            background.add(pair)
+        for r in ins:
+            in_scope.setdefault(oracle4.report_signature(r), set()).add(pair)
+        if f.get("verdict") == "not_run":
+            not_run.add(pair)
+        if f.get("verdict") == "unjudged":
+            indeterminate.add(pair)
+    return {"target": target, "background": background, "in_scope": in_scope,
+            "not_run": not_run, "indeterminate": indeterminate}
+
+
+def rejudge_round(src, out):
+    src, out = pathlib.Path(src).resolve(), pathlib.Path(out).resolve()
+    if not (src / "closed.json").is_file():
+        raise SystemExit(f"the source round is not frozen: {src}")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"the rejudge output is not empty: {out}")
+    out.mkdir(parents=True, exist_ok=True)
+    _link_rejudge_inputs(src, out)
+    oracle4 = _orc()
+    raw = [json.loads(p.read_text()) for p in sorted((src / "4_fuzz/fuzz").glob("*.json"))
+           if p.name.count(".") == 2]
+    bg = oracle4.frequent_heads(src / "4_fuzz")
+    scope = oracle4.in_scope_fns()
+    judged = []
+    for d in raw:
+        hp = src / "2_gen/harness" / f"{d.get('cand_id')}.json"
+        h = json.loads(hp.read_text()) if hp.is_file() else {}
+        rec = oracle4.rejudge_result(
+            d, h, bg, scope, oracle4.kernel_prefixes(d.get("kernel")))
+        (out / "4_fuzz/fuzz" / f"{d['cand_id']}.{d['kernel']}.json").write_text(
+            json.dumps(rec, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        judged.append(rec)
+
+    subprocess.run([sys.executable, ROOT / "bin/diagnose.py", "--round", out], check=True)
+    subprocess.run([sys.executable, ROOT / "bin/round_meta.py", out], check=True)
+    write_result(out)
+
+    old, new = _rejudge_stats(raw, oracle4, legacy=True), _rejudge_stats(judged, oracle4)
+    raw_target = {f"{f.get('cand_id')}×{f.get('kernel')}" for f in raw
+                  if f.get("verdict") == "reported" and f.get("target_reports")}
+    cmp = {
+        "source": str(src), "output": str(out), "files": len(judged),
+        "old": {"target_reports": len(old["target"]),
+                "background": len(old["background"]),
+                "in_scope_signatures": len(old["in_scope"]),
+                "in_scope_pairs": len(set().union(*old["in_scope"].values()) if old["in_scope"] else set()),
+                "not_run": len(old["not_run"]), "indeterminate": len(old["indeterminate"])},
+        "new": {"target_reports": len(new["target"]),
+                "background": len(new["background"]),
+                "in_scope_signatures": len(new["in_scope"]),
+                "in_scope_pairs": len(set().union(*new["in_scope"].values()) if new["in_scope"] else set()),
+                "not_run": len(new["not_run"]), "indeterminate": len(new["indeterminate"])},
+        "target_removed": sorted(old["target"] - new["target"]),
+        "target_added": sorted(new["target"] - old["target"]),
+        "raw_target_removed": sorted(raw_target - new["target"]),
+        "in_scope": {k: sorted(v) for k, v in sorted(new["in_scope"].items())},
+    }
+    (out / "comparison.json").write_text(
+        json.dumps(cmp, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    labels = (("target reports (pairs)", "target_reports"),
+              ("background (pairs)", "background"),
+              ("in-scope findings (head signatures / pairs)", "in_scope"),
+              ("not_run", "not_run"), ("indeterminate", "indeterminate"))
+    lines = ["", "## Stored-output rejudge comparison", "",
+             "| item | old RESULT rules | head-v2 + leak-backtrace rules |",
+             "|---|---:|---:|"]
+    for label, key in labels:
+        if key == "in_scope":
+            a = f"{cmp['old']['in_scope_signatures']} / {cmp['old']['in_scope_pairs']}"
+            b = f"{cmp['new']['in_scope_signatures']} / {cmp['new']['in_scope_pairs']}"
+        else:
+            a, b = cmp["old"][key], cmp["new"][key]
+        lines.append(f"| {label} | {a} | {b} |")
+    lines += ["", "Target pairs removed: "
+              + (", ".join(f"`{x}`" for x in cmp["target_removed"]) or "none"), ""]
+    lines += ["Raw stored target classifications removed: "
+              + (", ".join(f"`{x}`" for x in cmp["raw_target_removed"]) or "none"), ""]
+    with (out / "RESULT.md").open("a", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"→ rejudged {len(judged)} stored S4 results into {out}")
+    return 0
 
 
 def s0_ready():
@@ -2341,9 +2663,10 @@ def main():
     return 0
 
 
-def check_rounds():
+def check_rounds(paths=()):
     rc = 0
-    for rd in sorted(RUNS.glob("round-*")):
+    rounds = [pathlib.Path(p) for p in paths] if paths else sorted(RUNS.glob("round-*"))
+    for rd in rounds:
         if not rd.is_dir():
             continue
         dr = closed_drift(rd)
@@ -2370,6 +2693,14 @@ def check_rounds():
 
 
 if __name__ == "__main__":
+    if "--rejudge" in sys.argv[1:]:
+        import argparse
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--rejudge", required=True)
+        ap.add_argument("--out", required=True)
+        a = ap.parse_args()
+        sys.exit(rejudge_round(a.rejudge, a.out))
     if "--check" in sys.argv[1:]:
-        sys.exit(check_rounds())
+        i = sys.argv.index("--check")
+        sys.exit(check_rounds(sys.argv[i + 1:]))
     sys.exit(main())

@@ -18,20 +18,30 @@ _pinned_packages:
   - attr=1:2.5.2-4ubuntu0.1
   - nfs4-acl-tools=0.4.2-1build1
   - rpcbind=1.2.7-1build2
+write_files:
+  - path: /etc/systemd/network/20-lab.network
+    permissions: '0644'
+    content: |
+      [Match]
+      Name=ens4
+
+      [Network]
+      Address=10.0.0.2/16
+      Address=10.0.0.3/16
+      Address=10.0.1.2/16
+      Address=fd00:1b7a::2/64
+      IPv6AcceptRA=no
+      LinkLocalAddressing=no
+
+      [Address]
+      Address=fd00:1b7a::1:2/64
+      PreferredLifetime=0
 runcmd:
-  - |
-    cat > /etc/systemd/system/lab-addr.service <<'UNIT'
-    [Unit]
-    Description=lab second NIC addresses (inside the export 10.0.0.2 10.0.0.3 fd00:1b7a::2 / outside the export 10.0.1.2 fd00:1b7a::1:2)
-    After=network-online.target
-    Wants=network-online.target
-    [Service]
-    Type=oneshot
-    RemainAfterExit=yes
-    ExecStart=/bin/bash -c 'IF2=$(ls /sys/class/net | grep -E "^(en|eth)" | sed -n 2p); ip link set $IF2 up; ip addr replace 10.0.0.2/16 dev $IF2; ip addr replace 10.0.0.3/16 dev $IF2; ip addr replace 10.0.1.2/16 dev $IF2; ip addr replace fd00:1b7a::2/64 dev $IF2; ip addr replace fd00:1b7a::1:2/64 dev $IF2 valid_lft forever preferred_lft 0'
-    [Install]
-    WantedBy=multi-user.target
-    UNIT
-    systemctl daemon-reload && systemctl enable --now lab-addr.service
+  - [ systemctl, mask, --now, apt-daily.timer, apt-daily-upgrade.timer, unattended-upgrades.service ]
+  - [ bash, -c, "systemctl disable --now lab-addr.service 2>/dev/null || true" ]
+  - [ rm, -f, /etc/systemd/system/lab-addr.service ]
+  - [ networkctl, reload ]
+  - [ networkctl, reconfigure, ens4 ]
+  - [ sync ]
   - [ mkdir, -p, /mnt/v3, /mnt/v41 ]
 final_message: "LAB-CLIENT-READY"

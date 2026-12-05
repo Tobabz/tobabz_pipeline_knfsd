@@ -21,7 +21,7 @@ KIND_HOWTO = {
               "`status == 'NFS3ERR_INVAL'`, `resp.resok.count in [0, "
               "req.count]`) — never a sentence of prose. Give the evidence (the "
               "RFC clause or the kernel line that forbids it) and **the control "
-              "variant**: the same request with the trigger value put back to a "
+              "request**: the same request with the trigger value put back to a "
               "normal one, which must come back correct. Downstream reports it "
               "only when the trigger violates the expression **and the control "
               "satisfies it** - the control is part of the verdict.",
@@ -31,11 +31,6 @@ KIND_HOWTO = {
              "defect is present.",
     "leak": "kmemleak. Name **the object that leaks** — its allocation site and "
             "type — and the step that should have freed it.",
-    "inject": "the defect only shows under failure injection. Write **the point "
-              "to fail**, **which call of it** (the Nth), and **the return "
-              "value**. A finding from this oracle is still reported, but it is "
-              "marked **failure injection needed** and counted separately from "
-              "one that reproduces without injection.",
 }
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -76,7 +71,7 @@ def main():
           "empty only when **none** of the kinds above can judge it — then say in the",
           "finding why each of them cannot, and the record is kept for a later round (it is",
           "not thrown away).", ""]
-    if [k for k in ("assert", "probe", "leak", "inject") if k in kinds]:
+    if [k for k in ("assert", "probe", "leak") if k in kinds]:
         L += ["A wrong oracle costs a harness, a reach measurement and a fuzzing budget",
               "before anyone notices — so claim only what the machine will really show.", ""]
 

@@ -5,6 +5,7 @@ ROOT="$(cd "$S4/.." && pwd)"
 PREP="${PREP:-$ROOT/0_Pipeline_Preparation}"
 export PREP
 S2="${S2:-$ROOT/2_LLM_Harness_Seed_Generator}"
+S3="${S3:-$ROOT/3_LLM_Product_Testing}"
 KERNEL="${KERNEL:-kasan}"
 GUEST_LAB="${GUEST_LAB:-/home/p/lab}"
 cid="${1:?the candidate id}"
@@ -49,7 +50,8 @@ srv 'sudo bash -c "echo t > /proc/sysrq-trigger; echo l > /proc/sysrq-trigger"' 
 sleep 2
 srv 'sudo dmesg --read-clear' </dev/null > "$D/hang.dmesg.txt" 2>/dev/null || true
 hits=$(grep -cE 'hung_task|INFO: task .* blocked|soft lockup|hard LOCKUP|rcu[_:].*(stall|detected)|BUG: spinlock|sched: RT throttling' \
-         "$D/hang.dmesg.txt" 2>/dev/null || echo 0)
+         "$D/hang.dmesg.txt" 2>/dev/null || true)
+hits="${hits:-0}"
 
 if python3 "$S2/bin/assert_oracle.py" --control-seed "$H" "$D/seed.json" \
      "$D/hang.control.seed.json" >/dev/null 2>&1; then
@@ -58,7 +60,39 @@ else
   cp "$D/seed.json" "$D/hang.control.seed.json" 2>/dev/null || true
 fi
 t0=$(date +%s)
-if cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$D/hang.control.seed.json" \
+recycled=0
+if [ "${HANG_RECYCLE:-0}" = 1 ]; then
+  echo "  hang: recycling the lab before the control"
+  if bash "$PREP/vm/run-lab.sh" recycle "$KERNEL" > "$D/hang.recycle.log" 2>&1; then
+    recycled=1
+    LAB_JSON="${LAB_JSON:-$PREP/lab.json}" PREP="$PREP" \
+      bash "$PREP/vm/fixture.sh" "$KERNEL" --check >> "$D/hang.recycle.log" 2>&1 \
+      || ctl=failed
+    if [ "$ctl" = ok ]; then
+      cli "mkdir -p $GUEST_LAB/2/bin $GUEST_LAB/2/xdr $GUEST_LAB/2/out/xdr \
+           $GUEST_LAB/2/harness $GUEST_LAB/2/seeds/$cid $GUEST_LAB/3/bin" \
+        </dev/null || ctl=failed
+      for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
+        [ "$ctl" = ok ] || break
+        cli "cat > $GUEST_LAB/2/$f" < "$S2/$f" || ctl=failed
+      done
+      for f in "$S2"/out/xdr/*.json; do
+        [ "$ctl" = ok ] || break
+        cli "cat > $GUEST_LAB/2/out/xdr/$(basename "$f")" < "$f" || ctl=failed
+      done
+      [ "$ctl" != ok ] || cli "cat > $GUEST_LAB/lab.json" \
+        < "${LAB_JSON:-$PREP/lab.json}" || ctl=failed
+      [ "$ctl" != ok ] || cli "cat > $GUEST_LAB/3/bin/run_harness.py" \
+        < "$S3/bin/run_harness.py" || ctl=failed
+      [ "$ctl" != ok ] || cli "cat > $GUEST_LAB/2/harness/$cid.json" < "$H" \
+        || ctl=failed
+    fi
+  else
+    ctl=failed
+  fi
+fi
+if [ "$ctl" = ok ] \
+   && cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$D/hang.control.seed.json" \
    && cli "sudo rm -f /tmp/$cid.hangctl.json" </dev/null \
    && cli "sudo timeout $((HANG_OK_S + 10)) env S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
         python3 $GUEST_LAB/3/bin/run_harness.py \
@@ -71,7 +105,7 @@ else
   ctl=failed
 fi
 
-HITS="$hits" CTL="$ctl" CTL_S="$ctl_s" OKS="$HANG_OK_S" N="$n" \
+HITS="$hits" CTL="$ctl" CTL_S="$ctl_s" OKS="$HANG_OK_S" N="$n" RECYCLED="$recycled" \
 python3 - "$J" "$D/hang.control.run.json" "$D/hang.stacks.txt" "$H" <<'PY'
 import json, os, pathlib, re, sys
 j, cr, st, h = (pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]),
@@ -119,6 +153,7 @@ json.dump({"kind": "hang", "verdict": v, "why": why,
            "n": int(os.environ.get("N") or 0),
            "watchdog_lines": hits, "target_in_stack": in_stack,
            "control": {"ran": ctl_ran, "seconds": ctl_s, "limit_s": oks},
+           "recycled_before_control": os.environ.get("RECYCLED") == "1",
            "stacks_file": str(st), "dmesg_file": str(st.with_name("hang.dmesg.txt")),
            "_why": "no answer is **not the same as never having shaken it**. If the control "
                    "answers and only the trigger stops, that stop is the observation. If the control is "

@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,8 +31,15 @@ GLOBAL_SLOT_MAX = 8000
 FOCUS_FRAGMENT_MAX = 1200
 FOCUS_TOTAL_MAX = 12000
 FOCUS_GAP_MIN = 3
-GAP_TOP_PER_FILE_CLASS = 8
+PROMPT_CHAR_MAX = 524288
 VERSION_RE = re.compile(r"^v([0-9]+)$")
+LOCKED_SKELETON_BASELINE = "sha256:f55da6664ae75bf5"
+_STAGE2_LOCKED_EXTENSION = (
+    "Downstream candidate cards now measure each request-controlled path gate. Include the entry,\n"
+    "validation, state, and rejection functions needed to identify those gates in the bundle;\n"
+    "otherwise the hunter cannot cite the condition and rejection lines that must be passed on\n"
+    "the way to the trigger. This does not narrow the sweep or require proving the hypothesis.\n\n"
+)
 
 
 class MetaError(RuntimeError):
@@ -94,6 +102,16 @@ def _hash(path):
     return "sha256:" + hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:16]
 
 
+def _baseline_projection_hash():
+    agents = triage_template.DEFAULT_AGENTS.read_text(encoding="utf-8")
+    if agents.count(_STAGE2_LOCKED_EXTENSION) != 1:
+        raise MetaError("the approved stage-2 path-gate skeleton extension is missing or duplicated")
+    projected = agents.replace(_STAGE2_LOCKED_EXTENSION, "")
+    prompt = triage_template.DEFAULT_PROMPT.read_text(encoding="utf-8")
+    return triage_template._hash([
+        ("AGENTS.skeleton.md", projected), ("triage.skeleton.md", prompt)])
+
+
 def _version(data):
     value = data.get("template_version")
     match = VERSION_RE.fullmatch(str(value or ""))
@@ -123,32 +141,6 @@ def _ensure_tables(rd):
     return None
 
 
-def _gap_summary(rows):
-    groups = collections.defaultdict(list)
-    for row in rows:
-        for key in ("gap_id", "file", "function", "suspect_class", "s0_position"):
-            if key not in row:
-                raise MetaError(f"s0_blanks.jsonl row lacks {key}")
-        groups[(row["file"], row["suspect_class"])].append(row)
-    out = []
-    for (filename, defect_class), items in sorted(groups.items()):
-        score_counts = collections.Counter(
-            int((row.get("s0_position") or {}).get("score") or 0) for row in items)
-        top = sorted(items, key=lambda row: (
-            -int((row.get("s0_position") or {}).get("score") or 0),
-            row["function"], row["gap_id"]))[:GAP_TOP_PER_FILE_CLASS]
-        out.append({
-            "file": filename,
-            "suspect_class": defect_class,
-            "count": len(items),
-            "s0_score_counts": {str(k): score_counts[k] for k in sorted(score_counts)},
-            "top": [{"gap_id": row["gap_id"], "function": row["function"],
-                     "line": row.get("line"), "s0_position": row["s0_position"]}
-                    for row in top],
-        })
-    return out
-
-
 def _parts_view(slots):
     out = copy.deepcopy(slots)
     for name in ("relations", "example", "pitfalls"):
@@ -159,26 +151,111 @@ def _parts_view(slots):
     return out
 
 
-def _prompt(conclusions, gaps, slots, focus, history):
-    return "\n".join([
-        "# Improve the next triage template", "",
-        "Return edit commands only. The rules and output schema are in AGENTS.md.",
-        "Rows with `pipeline_cause: true` are pipeline causes, not template failures; do not",
-        "use them alone to justify an edit. The complete S0-gap table stays on disk. The",
-        "summary below exposes valid full-table gap IDs, and the machine validates every ID",
-        "against the complete table. At least 3 S0-gap-backed focus fragments must be active",
-        "after the edits.", "",
-        "## Hypothesis conclusions (`conclusions.jsonl`)", "", "```jsonl",
-        "\n".join(json.dumps(row, ensure_ascii=False) for row in conclusions), "```", "",
-        "## Compact S0-gap summary (file × defect class, high-S0 functions first)", "",
-        "```json", json.dumps(_gap_summary(gaps), ensure_ascii=False, indent=2), "```", "",
-        "## Template used by this round (slots and focus fragments)", "", "```json",
-        json.dumps({"slots": _parts_view(slots), "focus": focus},
-                   ensure_ascii=False, indent=2), "```", "",
-        "## Prior edit history", "", "```jsonl",
-        "\n".join(json.dumps(row, ensure_ascii=False) for row in history) or "(none)",
-        "```", "",
-    ])
+def _outcome_summary(conclusions):
+    hypotheses = collections.Counter(row.get("conclusion") for row in conclusions)
+    candidates, nonconfirming = collections.Counter(), collections.Counter()
+    confirmed_nonconfirming = []
+    total = 0
+    for row in conclusions:
+        lead = len(row.get("candidate_ids") or [])
+        if lead:
+            candidates[row.get("conclusion")] += lead
+            total += lead
+        for item in row.get("nonconfirming_candidates") or []:
+            conclusion = item.get("conclusion")
+            candidates[conclusion] += 1
+            nonconfirming[conclusion] += 1
+            total += 1
+            if conclusion == "target" and item.get("cand_id"):
+                confirmed_nonconfirming.append(item["cand_id"])
+    return {
+        "hypothesis_rows": {str(k): v for k, v in sorted(hypotheses.items())},
+        "candidate_outcomes": {
+            "total": total,
+            "by_conclusion": {str(k): v for k, v in sorted(candidates.items())},
+            "nonconfirming_by_conclusion": {
+                str(k): v for k, v in sorted(nonconfirming.items())},
+            "target_nonconfirming_ids": sorted(confirmed_nonconfirming),
+        },
+    }
+
+
+def _hypothesis_index(conclusions):
+    keys = ("hypothesis_id", "bundle_id", "source_file", "suspect_class",
+            "conclusion", "furthest_stage")
+    return [{key: row.get(key) for key in keys} for row in conclusions]
+
+
+def _prompt(rd, conclusions, slots, focus, history):
+    rd = pathlib.Path(rd)
+    paths = {
+        "conclusions": str(rd / "meta/conclusions.jsonl"),
+        "s0_blanks": str(rd / "meta/s0_blanks.jsonl"),
+        "lens_results": str(rd / "1_llm/hunt/<agent>/<bundle_id>.json"),
+        "candidate_pool": str(rd / "1_llm/pool/candidates.jsonl"),
+        "s3_give_up": str(rd / "3_test/gate/given_up.jsonl"),
+        "s4_results": str(rd / "4_fuzz/fuzz/<cand_id>.<kernel>.json"),
+        "diagnosis": str(rd / "diag/<cand_id>.json"),
+    }
+    guide = {
+        "read_scope": str(rd),
+        "required": {
+            paths["conclusions"]: (
+                "one row per hypothesis: stable hypothesis_id, bundle and source, conclusion, "
+                "full lens reasons/evidence, candidate IDs, nonconfirming candidate outcomes, template provenance"),
+            paths["s0_blanks"]: (
+                "one uncovered function x defect class: stable gap_id, file, function, line, "
+                "suspect_class, s0_position"),
+        },
+        "optional_detail": {
+            paths["lens_results"]: "raw per-lens findings and refutations",
+            paths["candidate_pool"]: "candidate state and rank",
+            paths["s3_give_up"]: "S3 terminal give-up records",
+            paths["s4_results"]: "candidate x kernel verdict and reports",
+            paths["diagnosis"]: "not-reproduced diagnostic branch",
+        },
+    }
+    sections = {
+        "instructions": "\n".join([
+            "# Improve the next triage template", "",
+            "Return edit commands only. The rules and output schema are in AGENTS.md.",
+            f"Read only inside `{rd}`. Open both complete required tables listed below before",
+            "editing; the index and counts are navigation aids, not evidence substitutes.",
+            "Rows with `pipeline_cause: true` are pipeline causes, not template failures; do not",
+            "use them alone to justify an edit. The machine validates every evidence ID against",
+            "the complete files. At least 3 S0-gap-backed focus fragments must be active after",
+            "the edits.", "",
+        ]),
+        "outcome_summary": "\n".join([
+            "## Outcome counts", "", "```json",
+            json.dumps(_outcome_summary(conclusions), ensure_ascii=False, indent=2),
+            "```", "",
+        ]),
+        "hypothesis_index": "\n".join([
+            "## Hypothesis index (open conclusions.jsonl for reasons and evidence)", "",
+            "```jsonl", "\n".join(json.dumps(row, ensure_ascii=False)
+                                      for row in _hypothesis_index(conclusions)),
+            "```", "",
+        ]),
+        "file_guide": "\n".join([
+            "## Read-only round files and fields", "", "```json",
+            json.dumps(guide, ensure_ascii=False, indent=2), "```", "",
+        ]),
+        "template": "\n".join([
+            "## Template used by this round (slots and focus fragments)", "", "```json",
+            json.dumps({"slots": _parts_view(slots), "focus": focus},
+                       ensure_ascii=False, indent=2), "```", "",
+        ]),
+        "history": "\n".join([
+            "## Prior edit history", "", "```jsonl",
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in history) or "(none)",
+            "```", "",
+        ]),
+    }
+    prompt = "\n".join(sections.values())
+    sizes = {name: len(text) for name, text in sections.items()}
+    sizes["separators"] = len(prompt) - sum(sizes.values())
+    return prompt, sizes
 
 
 def _commands(data):
@@ -228,6 +305,10 @@ def _active_parts(slots, name):
 
 
 def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
+    baseline = _baseline_projection_hash()
+    if baseline != LOCKED_SKELETON_BASELINE:
+        raise MetaError(f"locked skeleton baseline changed: {baseline} != "
+                        f"{LOCKED_SKELETON_BASELINE}")
     current = _version(slots)
     if _version(focus) != current:
         raise MetaError("slots.json and focus.json versions differ")
@@ -340,7 +421,9 @@ def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
                 != triage_template.DEFAULT_AGENTS.read_bytes()
                 or (assembled / "triage.skeleton.md").read_bytes()
                 != triage_template.DEFAULT_PROMPT.read_bytes()):
-            raise MetaError("the assembled skeleton differs byte-for-byte from v0")
+            raise MetaError(
+                "the assembled skeleton differs from the locked repository skeleton "
+                f"(baseline {LOCKED_SKELETON_BASELINE}; approved stage-2 contract bytes included)")
     return new_slots, new_focus, history, manifest, gap_focus
 
 
@@ -365,12 +448,18 @@ def _finish(rd, slots, focus, prior_history, status, reasons, edits=(),
         json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in history))
     from_version, to_version = slots["template_version"], use_slots["template_version"]
     template_hash = (manifest or {}).get("template_hash")
+    skeleton_hash = (manifest or {}).get("skeleton_hash")
     if not template_hash:
-        template_hash = _json(rd / "template/manifest.json").get("template_hash")
+        current_manifest = _json(rd / "template/manifest.json")
+        template_hash = current_manifest.get("template_hash")
+        skeleton_hash = current_manifest.get("skeleton_hash")
     check = {
         "pass": status == "applied", "status": status, "reasons": list(reasons),
         "from_version": from_version, "to_version": to_version,
         "template_hash": template_hash, "called": called,
+        "skeleton_hash": skeleton_hash,
+        "turn_started": called,
+        "locked_skeleton_baseline": LOCKED_SKELETON_BASELINE,
         "edits": len(edits), "active_gap_focus_fragments": gap_focus,
         "limits": {"edit_text": EDIT_TEXT_MAX, "global_slot": GLOBAL_SLOT_MAX,
                    "focus_fragment": FOCUS_FRAGMENT_MAX, "focus_total": FOCUS_TOTAL_MAX,
@@ -393,21 +482,77 @@ def _finish(rd, slots, focus, prior_history, status, reasons, edits=(),
     return result
 
 
-def _retryable(rd, phase, reason, called=False, returncode=None):
+def _validation_failed(rd, slots, prior_history, reason, edits=()):
+    meta, next_dir = pathlib.Path(rd) / "meta", pathlib.Path(rd) / "meta/next"
+    for name in ("slots.json", "focus.json"):
+        (next_dir / name).unlink(missing_ok=True)
+    _atomic(meta / "history.jsonl", "".join(
+        json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
+        for row in prior_history))
+    version = slots["template_version"]
+    manifest = _json(pathlib.Path(rd) / "template/manifest.json")
+    check = {
+        "pass": False, "status": "validation_failed", "reasons": [str(reason)],
+        "from_version": version, "to_version": None,
+        "template_hash": manifest.get("template_hash"),
+        "skeleton_hash": manifest.get("skeleton_hash"),
+        "locked_skeleton_baseline": LOCKED_SKELETON_BASELINE,
+        "called": True, "turn_started": True, "edits": len(edits),
+    }
+    _atomic(meta / "check.json", _canonical(check))
+    _stamp(meta / "commands", "validation_failed", version, None,
+           manifest.get("template_hash"), list(edits), [str(reason)])
+    result = {"round": _json(pathlib.Path(rd) / "round.json")["round"], **check,
+              "history": "history.jsonl"}
+    _atomic(meta / "result.json", _canonical(result))
+    print(f"\n!!! META VALIDATION FAILED: round remains at {version}; "
+          "the next round is blocked !!!")
+    print(f"  !! {reason}")
+    return result
+
+
+def _retryable(rd, phase, reason, called=False, turn_started=None, returncode=None):
     meta = pathlib.Path(rd) / "meta"
     meta.mkdir(parents=True, exist_ok=True)
+    if turn_started is False:
+        called = False
     row = {
         "at": datetime.datetime.now().astimezone().isoformat(),
         "phase": phase, "reason": str(reason), "called": called,
+        "turn_started": turn_started,
         "returncode": returncode, "result_written": False,
     }
     with (meta / "attempt_failures.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     (meta / "result.json").unlink(missing_ok=True)
-    print(f"\n!!! META RETRYABLE FAILURE [{phase}] — NO result.json !!!")
+    print(f"\n!!! META RETRYABLE FAILURE [{phase}] -- NO result.json !!!")
     print(f"  !! {reason}")
     print("  !! fix the cause and run the same meta command again")
     raise RetryableMetaError(str(reason))
+
+
+def _line_count(path):
+    path = pathlib.Path(path)
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines()
+               if line.strip()) if path.is_file() else 0
+
+
+def _failed_turn_started(commands_dir, failures_before, calls_before):
+    failures = _jsonl(pathlib.Path(commands_dir) / "failures.jsonl", required=False)
+    new_failures = failures[failures_before:]
+    new_calls = _line_count(pathlib.Path(commands_dir) / ".calls") - calls_before
+    if new_calls <= 0:
+        return False
+    return not new_failures or any(row.get("turn_started") is not False
+                                   for row in new_failures)
+
+
+def _discard_failed_call_stamps(pdir, commands_dir):
+    if (pathlib.Path(commands_dir) / "meta.json").is_file():
+        return
+    for path in (pathlib.Path(pdir) / "run.json",
+                 pathlib.Path(commands_dir) / "run.json"):
+        path.unlink(missing_ok=True)
 
 
 def run(round_dir):
@@ -415,6 +560,10 @@ def run(round_dir):
     result_path = rd / "meta/result.json"
     if result_path.is_file():
         result = _json(result_path)
+        if result.get("status") != "applied":
+            print(f"=== META ALREADY STOPPED for {rd.name}: {result.get('status')} "
+                  "(not calling again) ===")
+            return result
         for rel in (result.get("next_slots"), result.get("next_focus")):
             if not rel or not (rd / "meta" / rel).is_file():
                 raise MetaError(f"completed meta result is missing its next template: {rel}")
@@ -431,13 +580,13 @@ def run(round_dir):
         focus = _json(rd / "template/focus.json")
         prior_history = _previous_history(rd, number)
     except (KeyError, MetaError, OSError, ValueError) as e:
-        _retryable(rd, "prompt", str(e))
+        _retryable(rd, "prompt", str(e), turn_started=False)
     try:
         table_error = _ensure_tables(rd)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
-        _retryable(rd, "tables", str(e))
+        _retryable(rd, "tables", str(e), turn_started=False)
     if table_error:
-        _retryable(rd, "tables", table_error)
+        _retryable(rd, "tables", table_error, turn_started=False)
     try:
         conclusions = _jsonl(rd / "meta/conclusions.jsonl")
         gaps = _jsonl(rd / "meta/s0_blanks.jsonl")
@@ -446,28 +595,49 @@ def run(round_dir):
         if not conclusions or not gaps or not prompt_files:
             raise MetaError("meta inputs or the S1 prompt-file list are empty")
         pdir, commands_dir = rd / "meta/prompts", rd / "meta/commands"
-        _atomic(pdir / "meta.md", _prompt(conclusions, gaps, slots, focus, prior_history))
+        prompt, sections = _prompt(rd, conclusions, slots, focus, prior_history)
+        _atomic(pdir / "meta.md", prompt)
+        size_report = {"limit_chars": PROMPT_CHAR_MAX, "total_chars": len(prompt),
+                       "sections": sections}
+        _atomic(rd / "meta/prompt_sizes.json", _canonical(size_report))
+        if len(prompt) > PROMPT_CHAR_MAX:
+            detail = ", ".join(f"{name}={size}" for name, size in sections.items())
+            _retryable(rd, "prompt",
+                       f"meta prompt {len(prompt)} chars exceeds {PROMPT_CHAR_MAX}; {detail}",
+                       turn_started=False)
+        _discard_failed_call_stamps(pdir, commands_dir)
         provenance.stamp(
             pdir, "meta-prompts", "production", round=number,
             template_version=slots["template_version"],
             conclusions_hash=_hash(rd / "meta/conclusions.jsonl"),
             s0_blanks_hash=_hash(rd / "meta/s0_blanks.jsonl"),
         )
+    except RetryableMetaError:
+        raise
     except (KeyError, MetaError, OSError, ValueError) as e:
-        _retryable(rd, "prompt", str(e))
+        _retryable(rd, "prompt", str(e), turn_started=False)
 
     env = dict(os.environ)
-    env.update({"LABEL": "production", "PAR": "1", "STAGE": "s1_meta"})
+    if shutil.which("codex", path=env.get("PATH")) is None:
+        env["PATH"] = (env.get("PATH", "") + os.pathsep
+                       + str(pathlib.Path.home() / ".local/bin"))
+    env.update({"LABEL": "production", "PAR": "1", "STAGE": "s1_meta",
+                "META_ROUND_DIR": str(rd),
+                "LLM_GATE_ROOT": str(rd / "meta/gate")})
+    failures_before = len(_jsonl(commands_dir / "failures.jsonl", required=False))
+    calls_before = _line_count(commands_dir / ".calls")
     try:
         rc = subprocess.run(
             ["bash", S1BIN / "run_codex.sh", "meta", pdir, commands_dir], env=env
         ).returncode
     except (OSError, subprocess.SubprocessError) as e:
-        _retryable(rd, "codex", f"could not run meta Codex: {e}", called=True)
+        _retryable(rd, "codex", f"could not run meta Codex: {e}",
+                   turn_started=False)
     if rc != 0 or not (commands_dir / "meta.json").is_file():
         missing = " and wrote no meta.json" if not (commands_dir / "meta.json").is_file() else ""
+        turn_started = _failed_turn_started(commands_dir, failures_before, calls_before)
         _retryable(rd, "codex", f"meta Codex call failed with exit {rc}{missing}",
-                   called=True, returncode=rc)
+                   called=turn_started, turn_started=turn_started, returncode=rc)
     raw = None
     try:
         raw = _json(commands_dir / "meta.json")
@@ -477,8 +647,7 @@ def run(round_dir):
     except (KeyError, MetaError, OSError, ValueError) as e:
         edits = raw.get("edits", []) if isinstance(raw, dict) else []
         edits = edits if isinstance(edits, list) else []
-        return _finish(rd, slots, focus, prior_history, "fallback", [str(e)],
-                       edits=edits, called=True)
+        return _validation_failed(rd, slots, prior_history, str(e), edits=edits)
     return _finish(rd, slots, focus, prior_history, "applied", [], edits=edits,
                    new_slots=new_slots, new_focus=new_focus,
                    applied_history=applied, manifest=manifest,

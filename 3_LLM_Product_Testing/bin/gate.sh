@@ -4,6 +4,7 @@ S3="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$S3/.." && pwd)"
 S2="${S2:-$ROOT/2_LLM_Harness_Seed_Generator}"
 GEN="${GEN:?GEN is missing - the round 2_gen has to be given}"
+GEN="$(cd "$GEN" && pwd)"
 S1="${S1:-$ROOT/1_LLM_With_Static_Analyzer}"
 FOR_S2="${FOR_S2:?FOR_S2 is missing - the round 1_llm/pool/export/for_s2.jsonl has to be given}"
 [ -f "$FOR_S2" ] && FOR_S2="$(cd "$(dirname "$FOR_S2")" && pwd)/$(basename "$FOR_S2")"
@@ -11,9 +12,11 @@ FOR_S2="${FOR_S2:?FOR_S2 is missing - the round 1_llm/pool/export/for_s2.jsonl h
   echo "could not find for_s2.jsonl ($S1/out/*/pool/export/) - set it with FOR_S2" >&2
   exit 2
 }
-MAX="${MAX:-3}"
+MAX="${MAX:-4}"
 FLAKE_MAX="${FLAKE_MAX:-2}"
 OUT="${OUT:?OUT is missing - the round 3_test has to be given}"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 
 cid="${1:?the candidate id}"
 mkdir -p "$OUT/gate" "$OUT/retry_prompts"
@@ -46,89 +49,11 @@ PY
 }
 
 restore_best() {
-  [ -f "$GEN/harness/$cid.json" ] && return 0
-  python3 - "$OUT/attempts/$cid" "$GEN" "$cid" <<'PY'
-import json, pathlib, shutil, sys
-adir, gen, cid = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-best, rank = None, None
-for d in sorted(adir.glob("*/*")):
-    h, sd = d / "harness.json", d / "seed.json"
-    if not (h.is_file() and sd.is_file()):
-        continue
-    try:
-        r = json.loads((d / "reach.json").read_text())
-    except Exception:
-        r = {}
-    try:
-        n = int(d.name)
-    except ValueError:
-        continue
-    k = (2 if r.get("gate") == "pass" else 1 if r.get("drove_path") else 0,
-         d.parent.name, n)
-    if rank is None or k > rank:
-        best, rank = d, k
-if best is None:
-    print("  there is no attempt to bring back (not one harness was kept)")
-    raise SystemExit
-(gen / "harness").mkdir(parents=True, exist_ok=True)
-(gen / "seeds" / cid).mkdir(parents=True, exist_ok=True)
-shutil.copyfile(best / "harness.json", gen / "harness" / f"{cid}.json")
-shutil.copyfile(best / "seed.json", gen / "seeds" / cid / "0001.json")
-lvl = {2: "gate=pass", 1: "drove the path", 0: "did not drive the path"}[rank[0]]
-print(f"  brought back the attempt that got furthest: {best.parent.name}/{best.name} ({lvl})")
-PY
-}
-
-restore_reach() {
-  [ -f "$R" ] && return 1
-  mkdir -p "$OUT/reach"
-  RR_WHY="$1" python3 - "$OUT/attempts/$cid" "$R" "$cid" <<'PY'
-import json, os, pathlib, sys
-adir, out, cid = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-best, rank = None, None
-for d in sorted(adir.glob("*/*")):
-    p = d / "reach.json"
-    if not p.is_file():
-        continue
-    try:
-        r = json.loads(p.read_text())
-    except Exception:
-        continue
-    try:
-        n = int(d.name)
-    except ValueError:
-        continue
-    k = (2 if r.get("gate") == "pass" else 1 if r.get("drove_path") else 0,
-         int(r.get("reached_n") or 0), d.parent.name, n)
-    if rank is None or k > rank:
-        best, rank = (f"attempts/{d.parent.name}/{d.name}", r), k
-for q in sorted((out.parent / "prev").glob(cid + ".*.json")):
-    try:
-        r = json.loads(q.read_text())
-    except Exception:
-        continue
-    k = (2 if r.get("gate") == "pass" else 1 if r.get("drove_path") else 0,
-         int(r.get("reached_n") or 0), q.name, 0)
-    if rank is None or k > rank:
-        best, rank = (f"reach/prev/{q.name}", r), k
-if best is None or rank[0] < 1:
-    print('  there is no measurement to bring back (neither a pass nor one that drove the path) - it is not given S4 eligibility')
-    raise SystemExit(1)
-src, r = best
-lvl = 'pass' if rank[0] == 2 else 'drove the path(partial)'
-r['restored_from'] = src
-r['restored_why'] = (f'**the previous measurement was {lvl} (stamped)** - this time ('
-                     + os.environ.get('RR_WHY', '?')
-                     + ') no new measurement was obtained, so the previous one was brought back. It is not a '
-                       "measurement of the present facility, so it is not counted as 'measured again'.")
-out.write_text(json.dumps(r, ensure_ascii=False, indent=1) + "\n")
-print("  brought back the previous measurement: " + r["restored_from"] + f" ({lvl}) - S4 eligibility kept")
-PY
+  python3 "$S3/bin/s3_best.py" "$OUT/attempts/$cid" "$GEN" "$R" "$cid"
 }
 
 queue() {
-  restore_best
-  restore_reach "gave up (bringing back the measurement that got furthest)" || true
+  restore_best || true
   python3 - "$OUT/gate/given_up.jsonl" "$cid" "$1" "$2" "$LOG" <<'PY'
 import datetime, json, os, sys
 q, cid, kind, why, log = sys.argv[1:6]
@@ -166,7 +91,7 @@ for l in open(sys.argv[1]):
         r = json.loads(l)
     except ValueError:
         continue
-    if r.get("gate") in ("error", "restamped", "build_rejected"):
+    if r.get("gate") in ("error", "restamped", "build_rejected", "regen_correction"):
         continue
     if r.get("stamp") != sys.argv[2]:
         continue
@@ -184,8 +109,8 @@ if [ "${REGEN_ONCE:-0}" = 1 ]; then
   echo "   (this pass uses the feedback once only - MAX=$MAX, cumulative $PRIOR)"
 fi
 if [ "$PRIOR" -ge "$MAX" ]; then
-  echo "!! $cid has already used $PRIOR/$MAX cumulative tries **on the same input** - DISCARD"
-  queue "DISCARD" "it did not pass even after $PRIOR cumulative tries under the same provenance stamp (an older attempt under a different stamp is not counted)"
+  echo "!! $cid has already used $PRIOR/$MAX cumulative tries **on the same input** - cap reached"
+  queue "cap_reached" "it did not pass within $PRIOR cumulative tries under the same provenance stamp (an older attempt under a different stamp is not counted)"
   exit 1
 fi
 [ "$PRIOR" -gt 0 ] && echo "   (cumulative) $PRIOR previous tries - counting from $((PRIOR+1))"
@@ -233,19 +158,106 @@ if python3 "$S2/bin/off_profile.py" --static "$cid" "$OUT/../off_profile" \
   exit 1
 fi
 
+HLANG=$(python3 "$S2/bin/harness_language.py" "$FOR_S2" "$cid" 2>/dev/null)
+HLANG_RC=$?
+if [ "$HLANG_RC" -eq 3 ]; then
+  echo "(x) $cid needs a request the harness language cannot express"
+  echo "    $HLANG"
+  record 0 "harness_language_missing" "$HLANG"
+  queue "harness_language_missing" "$HLANG"
+  exit 1
+elif [ "$HLANG_RC" -ne 0 ]; then
+  record 0 "error" "harness language precheck failed"
+  exit 1
+fi
+
+judge_attempt() {
+  local n="$1" p="$OUT/judge/prompts/$cid.$1.md"
+  local b="$OUT/judge/bundles/$cid.$1.json" od="$OUT/judge/calls/$cid/$1"
+  local ans="$od/$cid.json" dec="$OUT/judge/decisions/$cid.$1.json"
+  mkdir -p "$(dirname "$p")" "$(dirname "$b")" "$od/in" "$(dirname "$dec")"
+  python3 "$S3/bin/s3_judge.py" prepare "$cid" --for-s2 "$FOR_S2" \
+    --gen "$GEN" --out "$OUT" --source "$ROOT/0_Pipeline_Preparation/work/src/linux-7.4-rc4" \
+    --bundle "$b" --prompt "$p" --call-work "$od/.agent" || return 1
+  cp "$p" "$od/in/$cid.md"
+  local first_ok=1
+  ( cd "$S2" && AGENTS_MD="$S3/agents/judge/AGENTS.md" \
+      SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=high PAR=1 PREFLIGHT=0 \
+      bash bin/run_gen.sh "$od/in" "$od" ) || first_ok=0
+  if [ "$first_ok" != 1 ] || [ ! -s "$ans" ] || \
+     ! python3 "$S3/bin/s3_judge.py" validate "$cid" --for-s2 "$FOR_S2" \
+       --gen "$GEN" --out "$OUT" --source "$ROOT/0_Pipeline_Preparation/work/src/linux-7.4-rc4" \
+       --bundle "$b" --answer "$ans" --result "$dec"; then
+    if [ ! -s "$dec" ]; then
+      python3 - "$dec" <<'PYDEC'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text(json.dumps({"valid": False, "effective_action": "invalid",
+                         "errors": ["the judge call returned no schema-valid output"]},
+                        ensure_ascii=False, indent=1) + "\n")
+PYDEC
+    fi
+    record "$n" "judge_invalid" "the first S3 judge output failed machine validation; retrying it once"
+    local rd="$od/reask" rp="$od/reask.md" ans2="$od/reask/$cid.json"
+    mkdir -p "$rd/in"
+    python3 "$S3/bin/s3_judge.py" reask --original-prompt "$p" --answer "$ans" \
+      --check "$dec" --prompt "$rp" --bundle "$b" --call-work "$rd/.agent" || return 1
+    cp "$rp" "$rd/in/$cid.md"
+    local second_ok=1
+    ( cd "$S2" && AGENTS_MD="$S3/agents/judge/AGENTS.md" \
+        SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=high PAR=1 PREFLIGHT=0 \
+        bash bin/run_gen.sh "$rd/in" "$rd" ) || second_ok=0
+    if [ "$second_ok" = 1 ] && [ -s "$ans2" ] && python3 "$S3/bin/s3_judge.py" validate "$cid" \
+        --for-s2 "$FOR_S2" --gen "$GEN" --out "$OUT" \
+        --source "$ROOT/0_Pipeline_Preparation/work/src/linux-7.4-rc4" \
+        --bundle "$b" --answer "$ans2" --result "$dec"; then
+      ans="$ans2"
+    else
+      record "$n" "judge_invalid" "the second S3 judge output was invalid; using machine feedback for a general S2 retry"
+      python3 "$S3/bin/s3_judge.py" fallback "$cid" --for-s2 "$FOR_S2" \
+        --gen "$GEN" --out "$OUT" --source "$ROOT/0_Pipeline_Preparation/work/src/linux-7.4-rc4" \
+        --bundle "$b" --result "$dec" || return 1
+    fi
+  fi
+  JUDGE_DECISION="$dec"
+  JUDGE_ACTION=$(python3 -c "import json;print(json.load(open('$dec'))['effective_action'])")
+  if [ "$JUDGE_ACTION" = discard ]; then
+    local audit="$OUT/judge/discards/$cid.$n"
+    mkdir -p "$audit"; cp "$b" "$audit/bundle.json"; cp "$ans" "$audit/answer.json"; cp "$dec" "$audit/check.json"
+  fi
+}
+
 regen() {
-  local n="$1" rtag="$2" P d EF
+  local n="$1" rtag="$2" decision="${3:-}" corr="${4:-0}" correction="${5:-}" P d EF
   EF="${EFFORT:-medium}"
   if [ "$n" -ge "$MAX" ]; then
     EF=xhigh
     echo " ^ the last feedback - raising the effort to xhigh"
   fi
   echo "  the feedback prompt"
-  P="$OUT/retry_prompts/$cid.$n.md"
-  if ! GEN="$GEN" OUT="$OUT" python3 "$S3/bin/retry_prompt.py" "$cid" --attempt "$n" --out "$P" 2>&1 \
+  if [ -n "$decision" ] && python3 - "$decision" <<'PY' >/dev/null
+import json, sys
+d=json.load(open(sys.argv[1]))
+raise SystemExit(0 if ((d.get("answer") or {}).get("expected_order") or {}).get("change") else 1)
+PY
+  then
+    mkdir -p "$GEN/out/judge"
+    cp "$decision" "$GEN/out/judge/$cid.json"
+  fi
+  P="$OUT/retry_prompts/$cid.$n${corr:+.correction$corr}.md"
+  _judge=(); [ -z "$decision" ] || _judge=(--judge "$decision")
+  if ! GEN="$GEN" OUT="$OUT" python3 "$S3/bin/retry_prompt.py" "$cid" --attempt "$n" --out "$P" "${_judge[@]}" 2>&1 \
        | sed 's/^/    /'; then
     record "$n" "error" "the feedback prompt failed"
     queue "retry_prompt_failed" "retry_prompt.py failed"; exit 1
+  fi
+  if [ -n "$correction" ]; then
+    {
+      echo
+      echo "## Machine rejection of the previous regeneration"
+      echo "This correction does not spend a measurement attempt. Fix the named field or static rejection:"
+      cat "$correction"
+    } >> "$P"
   fi
   d="$GEN/out/gen_retry/$cid/$n"
   rm -rf "$d"; mkdir -p "$d/in"
@@ -262,6 +274,31 @@ regen() {
   echo "  building"
   ( cd "$S2" && python3 bin/build_harness.py "$FOR_S2" "$d" "$GEN" ) 2>&1 \
     | sed 's/^/    /'
+  if [ -n "$decision" ]; then
+    local cc="$OUT/judge/controller/$cid.$n.$corr.json" crc=0
+    mkdir -p "$(dirname "$cc")"
+    python3 "$S3/bin/s3_judge.py" controller-check \
+      --bundle "$OUT/judge/bundles/$cid.$n.json" --decision "$decision" \
+      --harness "$GEN/harness/$cid.json" --build "$GEN/out/build/$cid.json" \
+      --result "$cc" || crc=$?
+    if [ "$crc" -eq 11 ]; then
+      why=$(python3 -c "import json;print(json.load(open('$cc')).get('reason') or '')")
+      record "$n" "harness_language_missing" "$why"
+      queue "harness_language_missing" "$why"
+      exit 1
+    fi
+    if [ "$crc" -eq 10 ]; then
+      why=$(python3 -c "import json;print(json.load(open('$cc')).get('reason') or '')")
+      record "$n" "regen_correction" "$why"
+      if [ "$corr" -lt 2 ]; then
+        echo "  (retry without spending a measurement try) $why ($((corr + 1))/2)"
+        regen "$n" "$rtag" "$decision" "$((corr + 1))" "$cc"
+        return $?
+      fi
+      queue "regen_correction_cap" "$why (two controller corrections were used)"
+      exit 1
+    fi
+  fi
   if [ ! -f "$GEN/harness/$cid.json" ] && [ ! -f "$GEN/out/build/$cid.json" ]; then
     pw=$(python3 - "$GEN/parked/parked.jsonl" "$cid" <<'PY'
 import json, os, sys
@@ -293,8 +330,6 @@ PY
   fi
 }
 
-BREJ_MAX="${BREJ_MAX:-3}"
-brej=0
 n=$((PRIOR + 1))
 while [ "$n" -le "$MAX" ]; do
   echo "==== $cid try $n/$MAX"
@@ -311,6 +346,15 @@ while [ "$n" -le "$MAX" ]; do
       rm -f "$R" "$OUT/run/$cid.json"
       bash "$S3/bin/measure.sh" "$cid" 2>&1 | sed 's/^/  /'
       st=${PIPESTATUS[0]}
+      if [ "$st" -eq 75 ]; then
+        rm -f "$R" "$OUT/run/$cid.json"
+        if [ -n "${PREVR:-}" ] && [ -f "$PREVR" ]; then
+          cp -f "$PREVR" "$R"
+        fi
+        echo "!! S3 stopped because the lab preflight failed. This did not spend a candidate try, write feedback, or discard the candidate." >&2
+        echo "   Fix the lab and run the same round command again to resume." >&2
+        exit 75
+      fi
       if [ "$st" -eq 5 ]; then
         echo "  (x) outside the target profile - it is not measured (this is not a failure)"
         record "$n" "off_profile" "outside the target profile - see off_profile/$cid.json"
@@ -330,6 +374,15 @@ while [ "$n" -le "$MAX" ]; do
         ( cd "$S2" && python3 bin/build_harness.py "$FOR_S2" "$_one" "$GEN" ) \
           2>&1 | tail -3 | sed 's/^/     /'
         record "$n" "restamped" "provenance stamp mismatch - the harness was rebuilt"
+        if [ ! -f "$GEN/harness/$cid.json" ]; then
+          B="$GEN/out/build/$cid.json"
+          why="the provenance rebuild removed the harness"
+          [ ! -f "$B" ] || why=$(python3 -c \
+            "import json,sys; print(json.load(open(sys.argv[1])).get('why') or '$why')" "$B")
+          record "$n" "build_rejected" "$why"
+          queue "build_rejected" "$why"
+          exit 1
+        fi
         continue
       fi
       if [ "$st" -ne 0 ] || [ ! -f "$R" ]; then
@@ -342,7 +395,7 @@ while [ "$n" -le "$MAX" ]; do
           record "$n" "kept_prev" "measure.sh exit $st - keeping the record from before the measurement (it does not go into given_up)"
           exit 1
         fi
-        if restore_reach "measure.sh exit $st"; then
+        if restore_best; then
           queue "measure_failed" "measure.sh ended with exit $st - bringing back the previous measurement (a pass stamp) to keep S4 eligibility"
           exit 0
         fi
@@ -382,16 +435,16 @@ while [ "$n" -le "$MAX" ]; do
                      record "$n" "error" "no harness and no build record"
                      queue "no_harness" "run build_harness.py first"; exit 1; }
     why=$(python3 -c "import json;print(json.load(open('$B'))['why'])")
-    brej=$((brej + 1))
     record "$n" "build_rejected" "$why"
-    echo "  (x) the build refused it statically ($brej/$BREJ_MAX) - no measurement budget is spent"
+    echo "  (x) the build refused S2 attempt $n/$MAX statically"
     echo "     $why"
-    if [ "$brej" -ge "$BREJ_MAX" ]; then
-      echo "  !! refused $brej/$BREJ_MAX - it never got into a measurement once"
-      queue "build_rejected" "$why"
+    if [ "$n" -ge "$MAX" ]; then
+      echo "  !! it used all $MAX S2/S3 attempts without a runnable harness"
+      queue "cap_reached" "$why"
       exit 1
     fi
     regen "$n" build || exit 1
+    n=$((n + 1))
     continue
   fi
   record "$n" "$gate" "$why"
@@ -406,6 +459,19 @@ while [ "$n" -le "$MAX" ]; do
     exit 1
   fi
   echo "  ✘ $gate — $why"
+  if [ "$gate" = "regenerate" ]; then
+    JUDGE_DECISION=""; JUDGE_ACTION=""
+    if ! judge_attempt "$n"; then
+      record "$n" "error" "s3_judge failed"
+      queue "s3_judge_failed" "the S3 judge call or its machine validation failed"
+      exit 1
+    fi
+    if [ "$JUDGE_ACTION" = discard ]; then
+      record "$n" "discard" "the S3 judge cited a valid refutation"
+      queue "discard" "the S3 judge discarded it with machine-checked evidence; see judge/discards/$cid.$n"
+      exit 1
+    fi
+  fi
   if [ "$gate" = "regenerate" ] && [ "$n" -gt 1 ]; then
     same=$(python3 - "$OUT/attempts/$cid/$GATETAG" "$n" <<'PY'
 import json, pathlib, sys
@@ -424,7 +490,7 @@ PY
       if [ "$n" -ge "$MAX" ]; then
         echo "  (pause) it broke off at the same place again - all $MAX cumulative tries are used up"
         echo "     the path on the record side is wrong (back to S1)"
-        queue "record_path_wrong" "$why"
+        queue "cap_reached" "$why"
         exit 1
       fi
       echo "  (retry) it broke off at the same place again - the record's path is wrong."
@@ -435,14 +501,13 @@ PY
     if [ "${REGEN_ONCE:-0}" = 1 ]; then
       echo "  (retry) the first try is used - tries 2 and 3 call again **only for a candidate whose reach grew** (not a DISCARD)"
       restore_best || true
-      restore_reach "the first try is used (bringing back the measurement that got furthest)" || true
       record "$n" "regenerate_once" "$why"
       exit 0
     fi
-    echo "  !! all $MAX cumulative tries failed - **DISCARD** (it is not sent to S4)"
-    queue "DISCARD" "$why"
+    echo "  !! all $MAX cumulative tries were used - **cap reached** (it is not a discard)"
+    queue "cap_reached" "$why"
     exit 1
   fi
-  regen "$n" measure || exit 1
+  regen "$n" measure "${JUDGE_DECISION:-}" || exit 1
   n=$((n + 1))
 done

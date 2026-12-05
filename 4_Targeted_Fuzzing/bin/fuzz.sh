@@ -10,15 +10,17 @@ TEST="${TEST:?TEST is missing - the round 3_test has to be given}"
 LAB_JSON="${LAB_JSON:-$PREP/lab.json}"
 KEY="$PREP/work/vm/lab_key"
 OUT="${OUT:?OUT is missing - the round 4_fuzz has to be given}"
-LIMIT="${LIMIT:-400}"
-S4_BUDGET_MIN="${S4_BUDGET_MIN:-20}"
-TIME_BUDGET="${TIME_BUDGET:-$((S4_BUDGET_MIN * 60))}"
-S4_BATCH="${S4_BATCH:-48}"
-RANDOM_FILL="${RANDOM_FILL:-0}"
+LIMIT="${LIMIT:-30}"
+CANDIDATE_LIMIT_S="${CANDIDATE_LIMIT_S:-900}"
+CONFIRM_LIMIT_S="${CONFIRM_LIMIT_S:-900}"
+CANDIDATE_START=$SECONDS
+TIME_BUDGET="${TIME_BUDGET:-$CANDIDATE_LIMIT_S}"
+KCSAN_REPEAT_MAX="${KCSAN_REPEAT_MAX:-30}"
+KCSAN_REPEAT_SECONDS="${KCSAN_REPEAT_SECONDS:-300}"
 TAIL_WAIT="${TAIL_WAIT:-65}"
 RNG_SEED="${RNG_SEED:-0}"
 CONFIRM=0
-CONFIRM_N="${CONFIRM_N:-3}"
+CONFIRM_N="${CONFIRM_N:-1}"
 CONFIRM_ONLY="${CONFIRM_ONLY:-}"
 CONFIRM_I="${CONFIRM_I:-1}"
 if [ -n "${AFILE_CONFIRM:-}" ]; then
@@ -27,13 +29,14 @@ if [ -n "${AFILE_CONFIRM:-}" ]; then
   LIMIT=$((CONFIRM_N * 3))
   NOTRAFFIC_N="${NOTRAFFIC_N:-$CONFIRM_N}"
   TRIALS=1
-  TIME_BUDGET=$((30 * 60))
-  RANDOM_FILL=0
+  TIME_BUDGET="$CANDIDATE_LIMIT_S"
 fi
-case "$OUT" in
-  */confirm) ROUND_DIR="$(cd "$OUT/../.." && pwd)" ;;
-  *)         ROUND_DIR="$(cd "$OUT/.." && pwd)" ;;
-esac
+ROUND_DIR="${ROUND_DIR:?ROUND_DIR is missing - pass the run directory explicitly}"
+ROUND_DIR="$(cd "$ROUND_DIR" && pwd)"
+[ -f "$ROUND_DIR/round.json" ] || {
+  echo "$ROUND_DIR is not a round directory (round.json is missing)" >&2
+  exit 2
+}
 export ROUND_DIR
 export LAB_JSON S2
 
@@ -56,7 +59,7 @@ print((json.load(open(sys.argv[1])) or {}).get('rng_seed') or '')" \
     [ -n "${PIN_SEED:-}" ] && RNG_SEED="$PIN_SEED"
   fi
   echo " **measuring again with the specification that produced the report** - harness/pinned/$cid.json"
-  echo "     the variant random seed $RNG_SEED · to measure with the regenerated answer, PINNED_OFF=1"
+  echo "     the execution random seed $RNG_SEED · to measure with the regenerated answer, PINNED_OFF=1"
 fi
 RJ="$TEST/reach/$cid.json"
 [ -f "$H0" ]  || { echo "no harness: $H0" >&2; exit 2; }
@@ -69,12 +72,12 @@ d = json.load(open(sys.argv[1]))
 print(d.get("gate"), ",".join(d.get("oracle_kernel_needed") or []) or "-")
 PY
 )
-if [ "$GATE" != pass ] && [ "$CONFIRM" = 1 ]; then
+if [ "$GATE" != pass ] && [ "$GATE" != order_unconfirmed ] && [ "$CONFIRM" = 1 ]; then
   echo " - a confirming run does not look at the S3 gate (gate=$GATE): it sends the"
   echo "     reproduction material that produced the reported again on the present image. The harness stamp is written into the result"
-elif [ "$GATE" != pass ]; then
-  [ "${S4_REACH:-}" = partial ]     || { echo "the S3 gate=$GATE - a harness that does not reach is not shaken" >&2; exit 2; }
-  echo "  (o) gate=$GATE but it was taken with S4_REACH=partial - shaking it on a partial reach"
+elif [ "$GATE" != pass ] && [ "$GATE" != order_unconfirmed ]; then
+  echo "the S3 gate=$GATE - S4 accepts only gate=pass or order_unconfirmed" >&2
+  exit 2
 fi
 [ "$NEED" != "-" ] || { echo "there is no sanitizer oracle - S4 has nothing to look at (README)" >&2; exit 2; }
 if [ -z "$KERNEL" ]; then KERNEL="${NEED%%,*}"; fi
@@ -112,13 +115,7 @@ with open(sys.argv[3], "w", encoding="utf-8") as f:
 PY
 KTUNE="$(tr '\n' ' ' < "$KTUNE_F" | sed 's/ *$//')"
 
-TRIALS="${TRIALS:-${KTRIALS:-1}}"
-[ "$TRIALS" -ge 1 ] 2>/dev/null || TRIALS=1
-
-if [ "$TRIALS" -gt 1 ]; then
-  LIMIT=$(( LIMIT / TRIALS )); [ "$LIMIT" -ge 1 ] || LIMIT=1
-  echo "  lowered the variant limit to $LIMIT to fit ${TRIALS} trials - the total number of runs is the same"
-fi
+TRIALS=1
 GUEST_LAB="${GUEST_LAB:-$LAB_GUEST_LAB}"
 srv() { srv_in "$@"; }
 cli() { cli_in "$@"; }
@@ -184,8 +181,8 @@ DM="$OUT/fuzz/dmesg/$cid.$KERNEL.txt"
 BASE="$OUT/fuzz/dmesg/$cid.$KERNEL.baseline.txt"
 mkdir -p "$OUT/fuzz/dmesg" "$MUT"
 RUNTAG="$(date -u +%Y%m%dT%H%M%SZ)"
-printf '{"_run":"%s","cid":"%s","kernel":"%s","limit":%s,"rng_seed":%s,"random_fill":%s}\n' \
-  "$RUNTAG" "$cid" "$KERNEL" "$LIMIT" "$RNG_SEED" "$RANDOM_FILL" >> "$LOG"
+printf '{"_run":"%s","cid":"%s","kernel":"%s","mode":"exact-seed","execution_limit":%s}\n' \
+  "$RUNTAG" "$cid" "$KERNEL" "$LIMIT" >> "$LOG"
 
 PREVD="$OUT/fuzz/dmesg/prev/$RUNTAG"
 _nprev=0
@@ -202,13 +199,13 @@ done
 [ "$_nprev" = -1 ] && echo " keeping the classifications of the previous phase piled up (KEEP_PREV=1)"
 printf '\n########## run %s ##########\n' "$RUNTAG" >> "$DM"
 
-echo "-- $cid × $KERNEL  (srv $SRV_PORT / cli $CLI_PORT)  variant limit $LIMIT"
+echo "-- $cid × $KERNEL  (srv $SRV_PORT / cli $CLI_PORT)  execution limit $LIMIT"
 [ "$HAS_GCOV" = 0 ] || echo "  warning: this kernel has gcov - S4 does not use coverage"
 
 if [ "$CONFIRM" = 1 ]; then
   [ -f "$AFILE_CONFIRM/harness.json" ] && [ -f "$AFILE_CONFIRM/seed.json" ] || {
-    echo "  !! the variant to confirm is not in $AFILE_CONFIRM - it cannot be confirmed" >&2; exit 2; }
-  CONTROL_KIND=pre_mutation
+    echo "  !! the execution material to confirm is not in $AFILE_CONFIRM - it cannot be confirmed" >&2; exit 2; }
+  CONTROL_KIND=base_seed
   if python3 "$S2/bin/assert_oracle.py" --control-seed \
        "$AFILE_CONFIRM/harness.json" "$AFILE_CONFIRM/seed.json" \
        "$MUT/control.seed.json" >/dev/null 2>&1; then
@@ -217,7 +214,7 @@ if [ "$CONFIRM" = 1 ]; then
   export CONTROL_KIND
   echo " the confirming run - the reproduction ${CONFIRM_N} times · the control (${CONTROL_KIND}) ${CONFIRM_N} times"
   [ "$CONTROL_KIND" = declared ] \
-    && echo "    the harness before the mutation is run ${CONFIRM_N} times separately too (harness_alone - it is not a reason to demote)"
+    && echo "    the unmodified harness is run ${CONFIRM_N} times separately too (harness_alone - it is not a reason to demote)"
   _ci=0
   while [ "$_ci" -lt "$CONFIRM_N" ]; do
     _ci=$((_ci + 1))
@@ -233,7 +230,7 @@ if [ "$CONFIRM" = 1 ]; then
     mkdir -p "$MUT/$_ci" "$MUT/$((100 + _ci))"
     cp "$AFILE_CONFIRM/harness.json" "$MUT/$_ci/harness.json"
     cp "$AFILE_CONFIRM/seed.json"    "$MUT/$_ci/seed.json"
-    printf '{"what":[" the reproduction - the variant that produced the report, as it was"]}\n' > "$MUT/$_ci/what.json"
+    printf '{"what":["the reproduction - the exact seed execution that produced the report"]}\n' > "$MUT/$_ci/what.json"
     if [ "$CONTROL_KIND" = declared ]; then
       cp "$AFILE_CONFIRM/harness.json" "$MUT/$((100 + _ci))/harness.json"
       cp "$MUT/control.seed.json"      "$MUT/$((100 + _ci))/seed.json"
@@ -252,27 +249,34 @@ if [ "$CONFIRM" = 1 ]; then
       mkdir -p "$MUT/$((200 + _ci))"
       cp "$H0"  "$MUT/$((200 + _ci))/harness.json"
       cp "$SD0" "$MUT/$((200 + _ci))/seed.json"
-      printf '{"what":[" harness_alone - the harness before the mutation"]}\n' \
+      printf '{"what":["harness_alone - the unmodified S2 harness"]}\n' \
         > "$MUT/$((200 + _ci))/what.json"
     else
       cp "$H0"  "$MUT/$((100 + _ci))/harness.json"
       cp "$SD0" "$MUT/$((100 + _ci))/seed.json"
-      printf '{"what":[" the control - the harness before the mutation (there is no declared control)"]}\n' \
+      printf '{"what":["the control - the S2 base seed (there is no declared control)"]}\n' \
         > "$MUT/$((100 + _ci))/what.json"
     fi
   done
 else
-echo "  generating the variants"
-NORAND=()
-[ "$RANDOM_FILL" = 1 ] || NORAND=(--no-random)
-python3 "$S4/bin/mutate.py" "$H0" "$SD0" --out "$MUT" --limit "$LIMIT" \
-  --rng-seed "$RNG_SEED" "${NORAND[@]}" | sed 's/^/    /' || exit 1
+  REPEAT_MAX=1
+  if [ "$KERNEL" = kcsan ]; then
+    REPEAT_MAX="$KCSAN_REPEAT_MAX"
+    [ "$TIME_BUDGET" -le "$KCSAN_REPEAT_SECONDS" ] || TIME_BUDGET="$KCSAN_REPEAT_SECONDS"
+  fi
+  echo "  preparing the exact S2 seed ($REPEAT_MAX execution(s))"
+  for _i in $(seq 1 "$REPEAT_MAX"); do
+    mkdir -p "$MUT/$_i"
+    cp "$H0" "$MUT/$_i/harness.json"
+    cp "$SD0" "$MUT/$_i/seed.json"
+    printf '{"what":["the exact S2 seed, execution %s"]}\n' "$_i" > "$MUT/$_i/what.json"
+  done
 fi
 
 echo "  uploading the code, tables and lab to the guest"
 cli "mkdir -p $GUEST_LAB/2/bin $GUEST_LAB/2/xdr $GUEST_LAB/2/out/xdr \
      $GUEST_LAB/2/harness $GUEST_LAB/2/seeds/$cid $GUEST_LAB/3/bin" </dev/null || exit 1
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/lab.py xdr/field_roles.json; do
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
   cli "cat > $GUEST_LAB/2/$f" < "$S2/$f" || exit 1
 done
 for f in "$S2"/out/xdr/*.json; do
@@ -287,7 +291,7 @@ put_ok() {
   have=$(cli "wc -c < $1" </dev/null 2>/dev/null | tr -d ' \r')
   [ "$want" = "$have" ] || { echo "the upload failed: $1 - sent $want bytes, the guest has ${have:-?} bytes" >&2; return 1; }
 }
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/lab.py xdr/field_roles.json; do
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
   put_ok "$GUEST_LAB/2/$f" "$S2/$f" || exit 1
 done
 for f in "$S2"/out/xdr/*.json; do
@@ -356,9 +360,9 @@ if [ "$HAS_PROBE" = 1 ]; then
            --kernel "$KERNEL" 2>&1) || {
     printf '%s\n' "$PCHK" | sed 's/^/    /'
     echo "  !! a machine cannot judge the state observation specification - it is not shaken" >&2; exit 3; }
-  echo "  the state observation oracle - attached and detached through tracefs for each variant"
+  echo "  the state observation oracle - attached and detached through tracefs for each execution"
 fi
-[ "$HAS_LEAK" = 1 ] && echo "  the leak oracle - kmemleak clear -> scan x2 for each variant"
+[ "$HAS_LEAK" = 1 ] && echo "  the leak oracle - kmemleak clear -> scan x2 for each execution"
 LEAK_UNVERIFIED=""
 if [ "$HAS_LEAK" = 1 ] && ! labcheck_ok leak_kmemleak; then
   LEAK_UNVERIFIED="$LABCHECK_WHY"
@@ -382,25 +386,13 @@ if [ "$HAS_LOG" = 1 ]; then
     fi
   fi
 fi
-HAS_INJECT=0
-python3 "$S2/bin/inject_oracle.py" --has "$H0" >/dev/null 2>&1 && HAS_INJECT=1
-INJPOINT="[]"
-if [ "$HAS_INJECT" = 1 ]; then
-  ICHK=$(KERNEL="$KERNEL" python3 "$S2/bin/inject_oracle.py" --check "$H0" \
-           --kernel "$KERNEL" 2>&1) || {
-    printf '%s\n' "$ICHK" | sed 's/^/    /'
-    echo "  !! a machine cannot set up the fault injection specification - it is not shaken" >&2; exit 3; }
-  INJPOINT=$(KERNEL="$KERNEL" python3 "$S2/bin/inject_oracle.py" --point "$H0" \
-               --kernel "$KERNEL" 2>/dev/null || echo "[]")
-  echo "  fault injection - set up for each trigger (not for the control): $(printf '%s' "$INJPOINT" | cut -c1-160)"
-fi
 AFILE="$OUT/fuzz/dmesg/$cid.$KERNEL.assert.jsonl"
 if [ "${KEEP_PREV:-0}" != 1 ] \
    && { [ "$HAS_ASSERT" = 1 ] || [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; }; then
   : > "$AFILE"
 fi
 if [ "$HAS_ASSERT" = 1 ]; then
-  echo "  the response assertion oracle - a machine computes the expression for each variant (the history stays in $LOG)"
+  echo "  the response assertion oracle - a machine computes the expression for each execution (the history stays in $LOG)"
   ACHK=$(python3 "$S2/bin/assert_oracle.py" --check "$H0" 2>&1) || {
     printf '%s\n' "$ACHK" | sed 's/^/    /'
     echo "  !! a machine cannot judge the response assertion specification - it is not shaken" >&2; exit 3; }
@@ -568,9 +560,9 @@ fi
 
 VERDICT=exhausted
 HIT_N=-1
-NINJ_FIRED=0; NINJ_MISS=0
 NRUN=0; NSKIP=0; NFAIL=0; NREP_T=0; NREP_S=0; NREP_O=0; NDROVE=0; NORACLE=0
 NTRANS=0; LAB_UNSTABLE=0; TRANS_MAX="${TRANS_MAX:-10}"
+INPUT_UNRESP=0; INPUT_UNRESP_FILE=""
 if [ "$SRV_DEAD" = 0 ]; then
   RPCWHY=$(rpc_alive) || { echo "  !! from the start, $RPCWHY" >&2
                            LAB_UNSTABLE=1; SRV_DEAD=1; }
@@ -578,9 +570,9 @@ fi
 RWHY=""; SETUP_FAIL=""
 if [ "$SRV_DEAD" = 1 ]; then
   VERDICT=blocked
-  echo "  !! the server was not healthy, so no variant was sent"
+  echo "  !! the server was not healthy, so the seed was not sent"
 fi
-[ "$TRIALS" -gt 1 ] && echo "  trial repeats - ${TRIALS} per variant (KCSAN is a lottery)"
+[ "$TRIALS" -gt 1 ] && echo "  repeats - ${TRIALS} per seed execution (KCSAN is a lottery)"
 NEXEC=0
 T0=$SECONDS
 TIMEUP=0
@@ -599,7 +591,7 @@ for nt in $PLAN; do
   [ "$SRV_DEAD" = 1 ] && break
   if [ $((SECONDS - T0)) -gt "$TIME_BUDGET" ]; then
     TIMEUP=1
-    echo "  the time budget of ${TIME_BUDGET} s was passed - the remaining variants are not sent"
+    echo "  the time budget of ${TIME_BUDGET} s was passed - no more repeats are sent"
     break
   fi
   n="${nt%%:*}"; tri="${nt##*:}"
@@ -612,7 +604,7 @@ for nt in $PLAN; do
   fi
   if [ "$tri" = 1 ] && [ "$NRUN" -ge "$LIMIT" ]; then
     LIMIT_HIT=1
-    echo "  the variant limit $LIMIT was reached - no more are sent (the limit was hit)"
+    echo "  the execution limit $LIMIT was reached - no more repeats are sent (the limit was hit)"
     break
   fi
   [ "$tri" = 1 ] && NRUN=$((NRUN+1))
@@ -626,11 +618,6 @@ for nt in $PLAN; do
   if [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; then
     KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" arm "$H0" \
       "$OBSDIR/$cid.$KERNEL.$TAG.trigger" 2>&1 | sed 's/^/      /' || true
-  fi
-  if [ "$HAS_INJECT" = 1 ]; then
-    KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" inject-arm "$H0" \
-      "$OBSDIR/$cid.$KERNEL.$TAG" 2>&1 | sed 's/^/      /' \
-      || echo "      !! could not set the injection up - this variant ran with no injection"
   fi
   mark_zone trigger
   cli "sudo S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
@@ -650,11 +637,22 @@ for nt in $PLAN; do
     say "$(python3 -c "
 import json,sys; print(json.dumps({'n':int(sys.argv[1]),'trial':int(sys.argv[3]),'runner_failed':True,'stderr':sys.argv[2]}, ensure_ascii=False))" "$n" "$ERRTXT" "$tri")"
   fi
+  if { [ "$GATE" = pass ] || [ "$GATE" = order_unconfirmed ]; } && [ -n "$RJSON" ]; then
+    RJSON=$(printf '%s' "$RJSON" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+d["s3_gate"]=sys.argv[1]
+d["response_mismatch"]=d.get("drove_path") is False
+print(json.dumps(d, ensure_ascii=False))
+' "$GATE" 2>/dev/null || printf '%s' "$RJSON")
+    RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
+      --s3 "$TEST/run/$cid.json" 2>/dev/null || printf '%s' "$RJSON")
+  fi
 
   NEW=$(srv 'sudo dmesg --read-clear' </dev/null 2>/dev/null)
   KIND=none
   if [ -n "$NEW" ]; then
-    printf '\n===== variant %s =====\n%s\n' "$TAG" "$NEW" >> "$DM"
+    printf '\n===== execution %s =====\n%s\n' "$TAG" "$NEW" >> "$DM"
     CLS=$(printf '%s\n' "$NEW" | PREP="$PREP" S2="$S2" python3 "$S4/bin/oracle.py" - \
             --cand "$cid" --harness "$H0" --kernel "$KERNEL" --json \
             --baseline "$BASE" --background "$BG" \
@@ -683,7 +681,7 @@ PY
         NORACLE=$((NORACLE+1))
         KIND=oracle_failed
         printf '    %6s  %-14s %s\n' "$TAG" "cls read failed" \
-          "could not read a number from $CF - the 'no report' of this variant is not a measurement"
+          "could not read a number from $CF - the 'no report' of this execution is not a measurement"
       else
         NREP_T=$((NREP_T+t)); NREP_S=$((NREP_S+s)); NREP_O=$((NREP_O+o))
         if [ "$t" -gt 0 ]; then KIND=target
@@ -692,35 +690,33 @@ PY
       fi
     fi
   fi
-  if [ "$HAS_INJECT" = 1 ]; then
-    KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" inject-check "$H0" \
-      "$OBSDIR/$cid.$KERNEL.$TAG" 2>&1 | sed 's/^/      /' || true
-    if [ -s "$OBSDIR/$cid.$KERNEL.$TAG.inject.fired.json" ]; then
-      if python3 -c "
-import json,sys
-sys.exit(0 if json.load(open(sys.argv[1])).get('fired') else 1)" \
-           "$OBSDIR/$cid.$KERNEL.$TAG.inject.fired.json"; then
-        NINJ_FIRED=$((NINJ_FIRED+1))
-      else
-        NINJ_MISS=$((NINJ_MISS+1))
-      fi
-    else
-      NINJ_MISS=$((NINJ_MISS+1))
-    fi
-    KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" inject-off "$H0" \
-      "$OBSDIR/$cid.$KERNEL.$TAG" 2>&1 | sed 's/^/      /' || true
-  fi
   DROVE=$(printf '%s' "$RJSON" | python3 -c "
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print('err'); raise SystemExit
-print('yes' if d.get('drove_path') else ('no:'+str(d.get('run'))))" 2>/dev/null)
+print('yes' if d.get('s4_drove_path', d.get('drove_path')) else ('no:'+str(d.get('run'))))" 2>/dev/null)
+  S3PASS=$(printf '%s' "$RJSON" | python3 -c "
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print('0'); raise SystemExit
+print('1' if d.get('s3_gate') in ('pass', 'order_unconfirmed') else '0')" 2>/dev/null)
+  EVIDENCE_OK=0
+  { [ "$DROVE" = yes ] || [ "$S3PASS" = 1 ]; } && EVIDENCE_OK=1
   RWHY=$(printf '%s' "$RJSON" | python3 -c "
 import json,sys
 try: w=json.load(sys.stdin).get('why') or ''
 except Exception: w=''
 print(str(w).replace(chr(10),' ')[:400])" 2>/dev/null)
-  case "$DROVE" in yes) NDROVE=$((NDROVE+1));; esac
+  DROVE_COUNTED=0
+  case "$DROVE" in yes) NDROVE=$((NDROVE+1)); DROVE_COUNTED=1;; esac
+  RPC_REQUIRED=$(printf '%s' "$RJSON" | python3 -c "
+import json,sys
+try: print('1' if json.load(sys.stdin).get('s3_response_requires_rpc') else '0')
+except Exception: print('0')" 2>/dev/null)
+  DROVE_BASIS=$(printf '%s' "$RJSON" | python3 -c "
+import json,sys
+try: print(','.join(json.load(sys.stdin).get('s4_drove_basis') or []))
+except Exception: print('')" 2>/dev/null)
   case "$DROVE" in
     no:transport_error) NTRANS=$((NTRANS+1)) ;;
     *)                  NTRANS=0 ;;
@@ -731,7 +727,7 @@ print(str(w).replace(chr(10),' ')[:400])" 2>/dev/null)
     echo "     the 'not reproduced' of this pair is not a refutation - bring the lab back and measure again."
     break
   fi
-  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ]; then
+  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ] && [ "$HAS_PROBE" != 1 ]; then
     RPCWHY=$(rpc_alive) || {
       LAB_UNSTABLE=1; VERDICT=blocked
       say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
@@ -739,9 +735,15 @@ print(str(w).replace(chr(10),' ')[:400])" 2>/dev/null)
       echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
       break
     }
+    if [ "$RPC_REQUIRED" = 1 ]; then
+      RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
+        --s3 "$TEST/run/$cid.json" --rpc-alive 2>/dev/null || printf '%s' "$RJSON")
+      DROVE=yes; NDROVE=$((NDROVE+1)); DROVE_COUNTED=1
+      DROVE_BASIS=s3_response_match
+    fi
   fi
   ASSERT_HIT=0
-  if [ "$HAS_LOG" = 1 ] && [ "$DROVE" = yes ]; then
+  if [ "$HAS_LOG" = 1 ] && [ "$EVIDENCE_OK" = 1 ]; then
     printf '%s\n' "$NEW" > "$MUTDIR/$n/dmesg.txt"
     python3 "$S2/bin/log_oracle.py" --judge "$MUTDIR/$n/harness.json" \
       "$MUTDIR/$n/dmesg.txt" > "$MUTDIR/$n/log.trigger.json" 2>/dev/null
@@ -760,7 +762,7 @@ print(str(w).replace(chr(10),' ')[:400])" 2>/dev/null)
                $GUEST_LAB/2/harness/$cid.json $GUEST_LAB/2/seeds/$cid/0001.json \
                --out /tmp/$cid.logctl.json" </dev/null >/dev/null 2>&1
         CNEW=$(srv 'sudo dmesg --read-clear' </dev/null 2>/dev/null)
-        printf '\n===== the control of variant %s (the log oracle) =====\n%s\n' "$TAG" "$CNEW" >> "$DM"
+        printf '\n===== the control of execution %s (the log oracle) =====\n%s\n' "$TAG" "$CNEW" >> "$DM"
         printf '%s\n' "$CNEW" > "$MUTDIR/$n/log.control.dmesg.txt"
         python3 "$S2/bin/log_oracle.py" --judge "$MUTDIR/$n/harness.json" \
           "$MUTDIR/$n/log.control.dmesg.txt" > "$MUTDIR/$n/log.control.json" 2>/dev/null
@@ -808,8 +810,9 @@ PYL
     esac
   fi
   if [ "$DROVE" = "no:server_unresponsive" ] && [ "${HANG_ORACLE:-1}" != 0 ]; then
+    echo "  !! the trigger stopped responding - recycling the lab and running one control"
     printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
-    KERNEL="$KERNEL" S2="$S2" GUEST_LAB="$GUEST_LAB" LAB_KEY="$KEY" \
+    HANG_RECYCLE=1 KERNEL="$KERNEL" S2="$S2" GUEST_LAB="$GUEST_LAB" LAB_KEY="$KEY" \
       bash "$S4/bin/hang_probe.sh" "$cid" "$n" "$MUTDIR/$n" \
         "$MUTDIR/$n/harness.json" 2>&1 | sed 's/^/      /' || true
     if [ -s "$MUTDIR/$n/hang.json" ]; then
@@ -842,9 +845,24 @@ PYH
         violated) printf '    %6s  %-14s %s\n' "$TAG" "stopped(record)" \
             "only the trigger stopped but there is no watchdog line or target stack - it is not counted" ;;
       esac
+      HCTL=$(python3 -c "
+import json,sys
+try: print('1' if (json.load(open(sys.argv[1])).get('control') or {}).get('ran') else '0')
+except Exception: print('0')" "$MUTDIR/$n/hang.json" 2>/dev/null)
+      if [ "$HCTL" != 1 ]; then
+        LAB_UNSTABLE=1; VERDICT=blocked
+        SETUP_FAIL="server/lab state: control did not respond after recycle"
+        echo "  !! the control did not answer after a clean recycle - stopping this pair as a server/lab failure"
+      else
+        INPUT_UNRESP=1; INPUT_UNRESP_FILE="$MUTDIR/$n/hang.json"
+        [ "${HV:-}" = reported ] && { VERDICT=oracle_hit; HIT_N=$n; HIT_DIR="$MUTDIR"; } \
+          || VERDICT=input_unresponsive
+        echo "  !! the recycled control answered - recording an input-induced unresponsive candidate and stopping early"
+      fi
+      break
     fi
   fi
-  if [ "$HAS_ASSERT" = 1 ] && [ "$DROVE" = yes ]; then
+  if [ "$HAS_ASSERT" = 1 ] && [ "$EVIDENCE_OK" = 1 ]; then
     printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
     AJ=$(python3 "$S2/bin/assert_oracle.py" --judge "$MUTDIR/$n/harness.json" \
            "$MUTDIR/$n/run.json" 2>/dev/null); AST=$?
@@ -931,12 +949,46 @@ PY
       2>&1 | sed 's/^/      /' || true
     MVERD=unjudged
     if [ "$HAS_PROBE" = 1 ] && [ -s "$WT.obs.json" ]; then
+      PROBE_HITS=$(python3 "$S4/bin/s4_drove.py" --count-hits "$WT.obs.json" \
+        2>/dev/null || echo 0)
+      RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
+        --s3 "$TEST/run/$cid.json" --trigger-hits "$PROBE_HITS" \
+        2>/dev/null || printf '%s' "$RJSON")
+      RPC_REQUIRED=$(printf '%s' "$RJSON" | python3 -c "
+import json,sys
+try: print('1' if json.load(sys.stdin).get('s3_response_requires_rpc') else '0')
+except Exception: print('0')" 2>/dev/null)
+      if [ "$RPC_REQUIRED" = 1 ] && [ "$PROBE_HITS" -eq 0 ] \
+         && [ "$DROVE_COUNTED" = 0 ]; then
+        RPCWHY=$(rpc_alive) || {
+          LAB_UNSTABLE=1; VERDICT=blocked
+          say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
+          printf '    %6s  %-14s %s\n' "$TAG" "lab unstable" "$RPCWHY"
+          echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
+          break
+        }
+        RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
+          --s3 "$TEST/run/$cid.json" --trigger-hits "$PROBE_HITS" --rpc-alive \
+          2>/dev/null || printf '%s' "$RJSON")
+        DROVE=yes; NDROVE=$((NDROVE+1)); DROVE_COUNTED=1
+      fi
+      printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
+      if [ "$PROBE_HITS" -gt 0 ] && [ "$DROVE_COUNTED" = 0 ]; then
+        NDROVE=$((NDROVE+1)); DROVE_COUNTED=1; DROVE=yes
+      fi
+      DROVE_BASIS=$(printf '%s' "$RJSON" | python3 -c "
+import json,sys
+try: print(','.join(json.load(sys.stdin).get('s4_drove_basis') or []))
+except Exception: print('')" 2>/dev/null)
       python3 - "$WT.obs.json" "$MUTDIR/$n/run.json" <<'PY'
 import json, pathlib, sys
 o = json.loads(pathlib.Path(sys.argv[1]).read_text())
 p = pathlib.Path(sys.argv[2])
 r = json.loads(p.read_text()) if p.is_file() else {}
-o["run"] = {"run": r.get("run"), "drove_path": r.get("drove_path")}
+o["run"] = {"run": r.get("run"),
+            "drove_path": r.get("s4_drove_path", r.get("drove_path")),
+            "drove_basis": r.get("s4_drove_basis") or [],
+            "trigger_observation_hits": r.get("trigger_observation_hits", 0)}
 pathlib.Path(sys.argv[1]).write_text(json.dumps(o, ensure_ascii=False))
 PY
       KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --judge "$H0" "$WT.obs.json" \
@@ -1037,9 +1089,18 @@ PY
           "the trigger satisfied + the control violated - the expression has to be fixed" ;;
     esac
   fi
+  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ] && [ "$HAS_PROBE" = 1 ]; then
+    RPCWHY=$(rpc_alive) || {
+      LAB_UNSTABLE=1; VERDICT=blocked
+      say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
+      printf '    %6s  %-14s %s\n' "$TAG" "lab unstable" "$RPCWHY"
+      echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
+      break
+    }
+  fi
   DEADWHY=$(alive) || true
   logrow() {
-    say "$(RWHY="$RWHY" python3 -c "
+    say "$(RWHY="$RWHY" DROVE_BASIS="$DROVE_BASIS" python3 -c "
 import json, os, sys
 r = {'n': int(sys.argv[1]), 'trial': int(sys.argv[2]), 'run_exit': int(sys.argv[3]),
      'drove': sys.argv[4], 'report': sys.argv[5]}
@@ -1048,6 +1109,9 @@ if os.environ.get('CONFIRM_RUN'):
 w = os.environ.get('RWHY') or ''
 if w:
     r['run_why'] = w
+b = [x for x in (os.environ.get('DROVE_BASIS') or '').split(',') if x]
+if b:
+    r['drove_basis'] = b
 if len(sys.argv) > 7 and sys.argv[6]:
     r[sys.argv[6]] = sys.argv[7]
 print(json.dumps(r, ensure_ascii=False))" "$n" "$tri" "$RUNST" "$DROVE" "$KIND" "${1:-}" "${2:-}")"
@@ -1079,9 +1143,9 @@ import json,sys; print(' | '.join(json.load(open(sys.argv[1]))['what'])[:84])" "
   if [ "$NEXEC" = 1 ] && [ "$DROVE" = "no:setup_failed" ]; then
     VERDICT=blocked
     SETUP_FAIL="${RWHY:-no reason given}"
-    echo "  !! the first run (variant $n, the seed untouched) failed at setup - stopping."
+    echo "  !! the first run (execution $n, the seed untouched) failed at setup - stopping."
     echo "     the reason: $SETUP_FAIL"
-    echo "     the facility is not ready. Sending more variants would fail for the same reason every time."
+    echo "     the facility is not ready. Repeating the seed would fail for the same reason every time."
     break
   fi
 
@@ -1098,26 +1162,7 @@ import json,sys; print(' | '.join(json.load(open(sys.argv[1]))['what'])[:84])" "
     break
   fi
 done
-case "$VERDICT" in reported|oracle_hit|crashed|blocked) break;; esac
-[ "$SRV_DEAD" = 1 ] && break
-[ "$TIMEUP" = 1 ] && break
-[ "$LIMIT_HIT" = 1 ] && break
-[ "$CONFIRM" = 1 ] && break
-LEFT=$((TIME_BUDGET - (SECONDS - T0)))
-if [ "$LEFT" -le 20 ]; then
-  TIMEUP=1
-  echo "  the budget of ${TIME_BUDGET} s is used up (${LEFT} s left) - no more are made"
-  break
-fi
-BATCH=$((BATCH + 1))
-MUTDIR="$MUT.r$BATCH"
-RT=$(echo $REP_LADDER | cut -d" " -f$(( (BATCH - 1) % 5 + 1 )))
-echo "  ${LEFT} s of budget are left - making ${S4_BATCH} more random variants (batch $BATCH, overlap $RT)"
-python3 "$S4/bin/mutate.py" "$H0" "$SD0" --out "$MUTDIR" --limit "$S4_BATCH"   --rng-seed $((RNG_SEED + BATCH)) --random-only --n-offset $((BATCH * 10000))   --repeat-times "$RT" | sed "s/^/    /"
-if [ ! -d "$MUTDIR" ] || [ -z "$(ls -1 "$MUTDIR" 2>/dev/null)" ]; then
-  echo "  there is no more variant to make - stopping although budget is left (every axis to shake is used)"
-  break
-fi
+break
 done
 FUZZ_S=$((SECONDS - T0))
 echo "  fuzzing ${FUZZ_S} s · ${NEXEC} runs · $((BATCH + 1)) batches (the budget is ${TIME_BUDGET} s)"
@@ -1375,7 +1420,7 @@ if [ "$CONFIRM" = 1 ]; then
     CONFIRM_ONLY="$CONFIRM_ONLY" CONFIRM_I="$CONFIRM_I" \
     CONFIRM_RESET="${CONFIRM_RESET:-}" CONFIRM_ORDER="${CONFIRM_ORDER:-}" \
     RECYCLE_FAILED="${RECYCLE_FAILED:-0}" CLD_WIPED="${CLD_WIPED:-0}" \
-    CONTROL_KIND="${CONTROL_KIND:-pre_mutation}" NTDIR="$OBSDIR" \
+    CONTROL_KIND="${CONTROL_KIND:-base_seed}" NTDIR="$OBSDIR" \
     CLSDIR="$OBSDIR" BASE_OVERLAP="${BASE_OVERLAP:-$(
       OUTD="$OUT/.." CID="$cid" KERN="$KERNEL" python3 - <<'PYBO2'
 import json, os, pathlib
@@ -1493,7 +1538,7 @@ ctl_ran = len([i for i in range(101, 101 + n) if i in drove])
 trig_ran = len([i for i in range(1, 1 + n) if i in drove])
 _done = (len([i for i in range(1, 1 + n) if i in seen]) >= n
          and len([i for i in range(101, 101 + n) if i in seen]) >= n)
-ckind = os.environ.get("CONTROL_KIND") or "pre_mutation"
+ckind = os.environ.get("CONTROL_KIND") or "base_seed"
 if ckind != "declared":
     alone = set(ctl)
 
@@ -1721,14 +1766,14 @@ elif _slab_skip and basis == "none" and not ok:
     unmeasured += 1
     _unm_why.append("the slab could not be measured - " + _slab_skip[:120])
 out = {
-    "_why": "**it tells the reported of the AFILE oracle with a confirming run**. "
-            "It is the same principle as crash_confirm: on a new overlay it sends the variant that "
-            "produced the report N times and **the harness before the mutation** N times. Reproduction N/N and control 0/N "
+    "_why": "**it records the AFILE oracle confirming run**. "
+            "On a new overlay it sends the exact seed execution that produced the report N times and "
+            "the declared control (or base seed) N times. Reproduction N/N and control 0/N "
             "is confirmed. This value does not change the verdict - RESULT counts the automatic verdicts "
             "split into 'confirmed / not confirmed'.",
     "at": datetime.datetime.now().astimezone().isoformat(),
     "cand_id": cid, "kernel": kern, "n": n,
-    "source_mutation": os.environ.get("SRC"),
+    "source_execution": os.environ.get("SRC"),
     "harness_stamp": (lambda p: (json.loads(p.read_text()).get("run") or {})
                       if p.is_file() else None)(
         pathlib.Path(os.environ.get("SRC") or ".") / "harness.json"),
@@ -1797,14 +1842,6 @@ PYCONF
   exit 0
 fi
 
-if [ "$HAS_INJECT" = 1 ] && [ "$NINJ_FIRED" = 0 ] && [ "$VERDICT" = exhausted ]; then
-  VERDICT=unjudged
-  RUN_STATE="injection did not fire"
-  echo "  !! the fault injection **never fired once** (across all $NINJ_MISS variants)."
-  echo "     times stayed as it was - either it did not go through that function or cache, or it did not get set up."
-  echo "     this pair has no verdict (unjudged) - it is not counted as 'not reproduced'."
-fi
-
 if [ "$NORACLE" -gt 0 ] && [ "$VERDICT" = exhausted ]; then
   VERDICT=error
   echo "  !! the oracle failed to run ${NORACLE} times - it is an error, not exhausted."
@@ -1813,7 +1850,7 @@ fi
 
 if [ "$VERDICT" = exhausted ] && [ "$NRUN" -gt 0 ] && [ "$NDROVE" -eq 0 ]; then
   VERDICT=blocked
-  echo "  !! 0 of the ${NRUN} variant runs drove the path - it is blocked, not exhausted."
+  echo "  !! 0 of the ${NRUN} executions drove the path - it is blocked, not exhausted."
   echo "     what could not be shaken is not written down as 'it did not reproduce'."
 fi
 
@@ -1893,14 +1930,28 @@ if [ "$CONFIRM" = 0 ] \
         || { [ "$VERDICT" = reported ] && [ "$BASE_OVERLAP" = 1 ]; }; } \
    && [ "${AFILE_CONFIRM_RUN:-1}" = 1 ] && [ "${HIT_N:--1}" -ge 0 ] \
    && [ -d "$HIT_DIR/$HIT_N" ]; then
-  echo " - **confirming variant $HIT_N on a new overlay**"
+  echo " - **confirming execution $HIT_N on a new overlay**"
   bash "$PREP/vm/run-lab.sh" recycle "$KERNEL" 2>&1 | sed 's/^/     /' || true
-  AFILE_CONFIRM="$HIT_DIR/$HIT_N" CONFIRM_N="$CONFIRM_N" \
+  _confirm_rc=0
+  timeout --signal=TERM --kill-after=60 "$CONFIRM_LIMIT_S" \
+  env AFILE_CONFIRM="$HIT_DIR/$HIT_N" CONFIRM_N="$CONFIRM_N" \
   CONFIRM_RUN="${CONFIRM_RUN:-$(date -u +%Y%m%dT%H%M%SZ)}" \
+  ROUND_DIR="$ROUND_DIR" CANDIDATE_LIMIT_S="$CONFIRM_LIMIT_S" \
   GEN="$GEN" TEST="${TEST:-}" OUT="$OUT" RNG_SEED="$RNG_SEED" \
   S4_REACH="${S4_REACH:-}" LAB_WORKER="${LAB_WORKER:-0}" \
-    bash "$S4/bin/fuzz.sh" "$cid" "$KERNEL" 2>&1 | sed 's/^/     /' \
-    || echo "     !! the confirming run did not get to the end - with no record it is 'not confirmed'"
+    bash "$S4/bin/fuzz.sh" "$cid" "$KERNEL" 2>&1 | sed 's/^/     /' || _confirm_rc=${PIPESTATUS[0]}
+  if [ "$_confirm_rc" = 124 ]; then
+    echo "     !! the separate ${CONFIRM_LIMIT_S}s confirming-run cap expired"
+    mkdir -p "$OUT/confirm_timeout"
+    python3 - "$OUT/confirm_timeout/$cid.$KERNEL.json" "$CONFIRM_LIMIT_S" <<'PY'
+import datetime, json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(json.dumps({
+  "at": datetime.datetime.now().astimezone().isoformat(),
+  "kind": "confirmation_timeout", "limit_s": int(sys.argv[2])}, indent=1) + "\n")
+PY
+  elif [ "$_confirm_rc" != 0 ]; then
+    echo "     !! the confirming run did not get to the end - with no record it is 'not confirmed'"
+  fi
 fi
 
 if [ "$HAS_LEAK" = 1 ] && [ "$VERDICT" != reported ] && [ "$VERDICT" != oracle_hit ] && [ "$VERDICT" != crashed ]    && [ "$SRV_DEAD" != 1 ] && [ -z "$SETUP_FAIL" ] && [ "${LEAK_SLAB:-1}" = 1 ]; then
@@ -1920,9 +1971,10 @@ fi
 case "$VERDICT" in
   exhausted)     VERDICT=not_reproduced ;;
   blocked|error) VERDICT=not_reproduced; RUN_STATE="run failed" ;;
+  input_unresponsive) VERDICT=not_reproduced; RUN_STATE="input-induced unresponsive candidate" ;;
 esac
 [ -n "$SETUP_FAIL" ] && { VERDICT=not_reproduced; RUN_STATE="run failed"; }
-[ "${LAB_UNSTABLE:-0}" = 1 ] && RUN_STATE="lab unstable"
+[ "${LAB_UNSTABLE:-0}" = 1 ] && [ -z "$SETUP_FAIL" ] && RUN_STATE="lab unstable"
 if [ "${LAB_UNSTABLE:-0}" = 1 ] && [ "$CONFIRM" = 0 ]; then
   echo " - the lab is tangled. **It is brought up again before the next pair**"
   bash "$PREP/vm/run-lab.sh" recycle "$KERNEL" 2>&1 | sed 's/^/     /' || true
@@ -1933,8 +1985,6 @@ judge_env() {
   NDROVE="$NDROVE" NORACLE="$NORACLE" TUNED="$TUNED" KTUNE="$KTUNE" RUN_STATE="$RUN_STATE" \
   LEAK_UNVERIFIED="$LEAK_UNVERIFIED" \
   AFILE="$AFILE" HAS_ASSERT="$HAS_ASSERT" \
-  HAS_INJECT="$HAS_INJECT" INJPOINT="$INJPOINT" \
-  NINJ_FIRED="$NINJ_FIRED" NINJ_MISS="$NINJ_MISS" \
   TIMEUP="$TIMEUP" TIME_BUDGET="$TIME_BUDGET" FUZZ_S="$FUZZ_S" BATCHES="$((BATCH + 1))" \
   LIMIT_HIT="$LIMIT_HIT" LIMIT="$LIMIT" JUDGE_NOTE="${JUDGE_NOTE:-}" AT="${AT:-}" \
   TUNE_FAIL="$TUNE_FAIL" TRIALS="$TRIALS" NEXEC="$NEXEC" SETUP_FAIL="$SETUP_FAIL" \
@@ -1943,6 +1993,7 @@ judge_env() {
   OBSDIR="$OBSDIR" MUTROOT="$MUT" BASELINE_POLLUTED="${BASELINE_POLLUTED:-0}" \
   HARNESS_SOURCE="${HARNESS_SOURCE:-current}" \
   LEAK_SLAB_SKIPPED="${LEAK_SLAB_SKIPPED:-}" \
+  INPUT_UNRESP="$INPUT_UNRESP" INPUT_UNRESP_FILE="$INPUT_UNRESP_FILE" \
   PREP="$PREP" S2="$S2" S4="$S4" \
     "$@"
 }
@@ -1955,6 +2006,8 @@ import datetime, glob, json, os, pathlib, re, sys
 hit = int(hit)
 P = pathlib.Path
 PROJ = P(proj)
+sys.path.insert(0, str(PROJ / "4_Targeted_Fuzzing" / "bin"))
+import oracle as _s4_oracle
 
 
 def prov():
@@ -2018,20 +2071,20 @@ def reports(kind):
             if r.get("zone") == "fixture":
                 if kind in ("target", "in_scope", "out_of_scope"):
                     FIXTURE_REPORTS.append(
-                        {"variant": n, "kind": kind, "head": r["head"],
+                        {"execution": n, "kind": kind, "head": r["head"],
                          "frames": r.get("frames"), "zone": "fixture",
                          "report_class": r.get("report_class")})
                 continue
             if r.get("target_overlap") and kind == "background":
-                OVERLAP.append({"variant": n, "head": r["head"],
+                OVERLAP.append({"execution": n, "head": r["head"],
                                 "oracle_kind": "sanitizer",
                                 "target_hit": r.get("target_hit"),
                                 "zone": r.get("zone"),
                                 "background_why": r.get("background_why"),
                                 "report_class": r.get("report_class")})
             if r.get("kind") == kind:
-                o.append({"variant": n, "head": r["head"], "frames": r["frames"],
-                          "zone": r.get("zone") or "mutation",
+                o.append({"execution": n, "head": r["head"], "frames": r["frames"],
+                          "zone": r.get("zone") or "execution",
                           "oracle_kind": "sanitizer",
                           "background_why": r.get("background_why"),
                           "scope_tier": r.get("scope_tier"),
@@ -2071,21 +2124,27 @@ d = {
                    "if it did not repeat it is 'it died but did not reproduce', and that pair's "
                    "result is **an unconfirmed death** (whether it is a vulnerability is for a person to say).",
         "not_reproduced": (
+            "the trigger stopped responding repeatedly, a cleanly recycled control answered, and the pair "
+            "was stopped early as an **input-induced unresponsive candidate**. See `input_induced_unresponsive`."
+            if (os.environ.get("RUN_STATE") or "") == "input-induced unresponsive candidate" else
             "no target report fired within the set fuzzing time (it ran). It means it did not reproduce with "
-            "this harness and this set of variants, not that it is not a vulnerability."
+            "this harness and the exact S2 seed, not that it is not a vulnerability."
             if (os.environ.get("RUN_STATE") or "ran") == "ran" else
-            "**it is a run failure** - either no variant could be sent (the facility or the server's state), no variant "
+            "**it is a run failure** - either the seed could not be sent (the facility or the server's state), no execution "
             "drove the path, or the dmesg could not be judged. The verdict is 'not reproduced' and the reason is "
             "a run failure" + (f" (the runner's reason: {_SETUP_FAIL})" if _SETUP_FAIL else "")),
     }[verdict],
-    "mutations": {"run": int(nrun), "skipped_static_check": int(nskip),
-                  "runner_failed": int(nfail), "drove_path": int(os.environ.get("NDROVE", "0")),
-                  "oracle_failed": int(os.environ.get("NORACLE", "0")),
-                  "trials": int(os.environ.get("TRIALS", "1")),
-                  "executions": int(os.environ.get("NEXEC") or nrun),
-                  "seconds": int(os.environ.get("FUZZ_S") or 0),
-                  "batches": int(os.environ.get("BATCHES") or 1),
-                  "hit_at": hit if hit >= 0 else None},
+    "input_induced_unresponsive": ({
+        "observed": True,
+        "hang_probe": os.environ.get("INPUT_UNRESP_FILE") or None,
+        "why": "the trigger stopped responding, then the control answered after a clean recycle",
+    } if os.environ.get("INPUT_UNRESP") == "1" else None),
+    "executions": {"run": int(nrun), "skipped_static_check": int(nskip),
+                   "runner_failed": int(nfail), "drove_path": int(os.environ.get("NDROVE", "0")),
+                   "oracle_failed": int(os.environ.get("NORACLE", "0")),
+                   "repeats": int(os.environ.get("NEXEC") or nrun),
+                   "seconds": int(os.environ.get("FUZZ_S") or 0),
+                   "hit_at": hit if hit >= 0 else None},
     "report_counts": {"target": int(rt), "in_scope": int(rs), "out_of_scope": int(ro)},
     "sanitizer": {"applied": os.environ.get("TUNED") or "",
                   "wanted": os.environ.get("KTUNE") or "",
@@ -2093,17 +2152,11 @@ d = {
                   "cmdline_extra": os.environ.get("KCMDLINE") or "",
                   "rebooted_before": os.environ.get("REBOOT_BEFORE", "1") == "1"},
     "assert_judged": _ajudged,
-    "assert_reports_why": "it is the bin for the reports of **all** the AFILE oracles (assert · probe · leak · inject · log). "
+    "assert_reports_why": "it is the bin for the reports of **all** the AFILE oracles (assert · probe · leak · log). "
                           "For the kind, see each entry's `oracle_kind`.",
     "assert_reports": [r for r in _ajudged if r.get("verdict") == "reported"],
     "assert_contradicted": [r for r in _ajudged
                             if r.get("verdict") == "control_contradicts"],
-    "fault_injected": int(os.environ.get("NINJ_FIRED") or 0) > 0,
-    "fault_injection": json.loads(os.environ.get("INJPOINT") or "[]"),
-    "fault_injection_runs": {"fired": int(os.environ.get("NINJ_FIRED") or 0),
-                             "not_fired": int(os.environ.get("NINJ_MISS") or 0),
-                             "_why": "the 'no report' of a run where it did not fire is not a "
-                                     "measurement - that pair is unjudged"},
     "target_reports": reports("target"),
     "in_scope_reports": reports("in_scope"),
     "out_of_scope_reports": reports("out_of_scope"),
@@ -2125,21 +2178,21 @@ if _ls.is_file():
     except Exception:
         d["leak_slab"] = {"verdict": "unjudged", "why": "could not read the file"}
     if d["leak_slab"].get("verdict") == "reported":
-        d["target_reports"] = (d.get("target_reports") or []) + [{
+        d["indeterminate_reports"] = (d.get("indeterminate_reports") or []) + [{
             "oracle_kind": "leak",
             "source": "slab",
             "head": "the slab objects grew with every repeat (separately from kmemleak)",
             "caches": d["leak_slab"].get("hit"),
             "runs": d["leak_slab"].get("runs"),
-            "why": d["leak_slab"].get("_why")}]
-        d["report_counts"]["target"] = int(d["report_counts"]["target"]) + 1
+            "why": d["leak_slab"].get("_why"),
+            "indeterminate_why": "slab growth is supporting evidence until its cache matches the card/oracle allocation or a target kmemleak object"}]
 
 def oracle_runs():
     runs = {"kinds": [], "_why":
             "**how many times each kind worked**. If `fired_any` is false, the "
             "'not reproduced' of this pair is not a refutation - the oracle did not run once "
-            ". The material: <variant>/probe.*.json · <variant>/leak.json · "
-            "dmesg/*.obs.json · the verdict rows of AFILE · the injection firing count"}
+            ". The material: <execution>/probe.*.json · <execution>/leak.json · "
+            "dmesg/*.obs.json · the verdict rows of AFILE"}
     mroot = os.environ.get("MUTROOT") or ""
     dirs = sorted(glob.glob(mroot + "*/[0-9]*")) if mroot else []
     if os.environ.get("HAS_PROBE") == "1":
@@ -2210,10 +2263,6 @@ def oracle_runs():
             "unjudged": len([r for r in _ajudged
                              if r.get("verdict") not in ("reported",
                                                          "control_contradicts")])}
-    if os.environ.get("HAS_INJECT") == "1":
-        runs["kinds"].append("inject")
-        runs["inject"] = {"fired": int(os.environ.get("NINJ_FIRED") or 0),
-                          "not_fired": int(os.environ.get("NINJ_MISS") or 0)}
     if os.environ.get("HAS_LOG") == "1":
         runs["kinds"].append("log")
         runs["log"] = {"judged": len([r for r in _ajudged
@@ -2222,7 +2271,6 @@ def oracle_runs():
         "probe": (runs.get("probe") or {}).get("judged", 0) > 0,
         "leak": (runs.get("leak") or {}).get("scan_ran", 0) > 0,
         "assert": (runs.get("assert") or {}).get("compared", 0) > 0,
-        "inject": (runs.get("inject") or {}).get("fired", 0) > 0,
         "log": (runs.get("log") or {}).get("judged", 0) > 0,
     }
     runs["fired"] = {k: v for k, v in fired.items() if k in runs["kinds"]}
@@ -2281,11 +2329,11 @@ if _cc.is_file():
             "why": d["crash_confirm"].get("_why")}]
         d["report_counts"]["target"] = int(d["report_counts"]["target"]) + 1
         d["verdict_why"] = ("**the server died - confirmed by machine**. In a new lab it died only "
-                            "when the same variant was repeated, and the control with no variant "
+                            "when the same seed request was repeated, and the control request "
                             "stayed alive every time. The basis is in `crash_confirm` and the tail of the serial "
                             "console.")
     elif _cv == "lab_unstable":
-        d["verdict_why"] = ("it died under the control (the same harness with no variant) too - **it is not a result "
+        d["verdict_why"] = ("it died under the control request too - **it is not a result "
                             "of this candidate.** The lab is unstable. The facility has to be fixed and it has to be "
                             "measured again.")
     elif _cv in ("not_reproduced", "unjudged"):
@@ -2293,7 +2341,7 @@ if _cc.is_file():
         _cseq = (d["crash_confirm"].get("sequence") or {})
         d["verdict_why"] = (
             "**the server died but it did not repeat**. In a new lab the same "
-            f"variant was sent {_cr.get('trigger', '?')} times and it died "
+            f"seed request was sent {_cr.get('trigger', '?')} times and it died "
             f"{_cr.get('trigger_deaths', 0)} times"
             + (f", and in the replay that sent variants 1..{_cseq.get('length')} one after another it "
                + ("died" if _cseq.get("trigger_died") else "did not die")
@@ -2439,7 +2487,7 @@ for _r in _ajudged:
                 "frames": _o.get("frames"),
                 "target_hit": _o.get("target_hit"), "scope_hit": _o.get("scope_hit"),
                 "grade": "target function" if _o.get("target_hit") else None,
-                "mutation": _r.get("n"), "trial": _r.get("trial"),
+                "execution": _r.get("n"), "trial": _r.get("trial"),
                 "in_both_scans": _o.get("in_both"), "in_baseline": _o.get("baseline"),
                 "baseline_objects": _LKR.get("baseline_objects"),
                 "control_compared": _LKR.get("control_compared"),
@@ -2474,7 +2522,7 @@ for _r in _ajudged:
             "violations": _o.get("violations"), "violated_why": _o.get("why"),
             "anchor_fns": _fns, "anchor_files": _files, "anchor_caches": _caches,
             "scope_why": _wwhy, "grade": _grade,
-            "mutation": _r.get("n"), "trial": _r.get("trial"),
+            "execution": _r.get("n"), "trial": _r.get("trial"),
             "control_satisfied": f"{_cn}/{_cm}",
             "_why": "**it is a report a machine computed an expression for** (not a sanitizer report). "
                     "There is no allocation stack, so the strand was told by **the place the oracle "
@@ -2483,6 +2531,21 @@ for _r in _ajudged:
         _afile_new[_kind] += 1
 if any(_afile_new.values()):
     d["afile_reports_added"] = _afile_new
+
+_pending_slab = [r for r in (d.get("indeterminate_reports") or [])
+                 if r.get("oracle_kind") == "leak" and r.get("source") == "slab"]
+for _sr in _pending_slab:
+    _matched, _cache_why = _s4_oracle.slab_target_match(
+        _sr, d.get("target_reports") or [])
+    if not _matched:
+        continue
+    _sr["caches"] = _matched
+    _sr["cache_match"] = _cache_why
+    _sr.pop("indeterminate_why", None)
+    d["indeterminate_reports"].remove(_sr)
+    d.setdefault("target_reports", []).append(_sr)
+d["report_counts"]["target"] = len(d.get("target_reports") or [])
+d["report_counts"]["indeterminate"] = len(d.get("indeterminate_reports") or [])
 
 _oracles = _HAR.get("oracle") or []
 _oracles = _oracles if isinstance(_oracles, list) else [_oracles]
@@ -2547,8 +2610,8 @@ if d.get("verdict") == "reported" and \
         _parts.append(
             f"**{_nlk} kmemleak leaks** - they remain in the final scan and the allocation stack goes through the target "
             f"function (baseline objects {_lk.get('baseline_objects', 0)} · "
-            f"variants compared with the control {_lk.get('control_compared', 0)})")
-    if (d.get("leak_slab") or {}).get("verdict") == "reported":
+            f"seed executions compared with the control {_lk.get('control_compared', 0)})")
+    if any(r.get("source") == "slab" for r in (d.get("target_reports") or [])):
         _parts.append("**the slab object count grew** - see the `leak_slab` field (it is a basis separate "
                       "from kmemleak)")
     for _k2, _nm in (("probe", "probe"), ("assert", "response assertion"), ("log", "log")):
@@ -2643,7 +2706,7 @@ if _rc_lst != _rc_run:
     d["report_counts_why"] = (
         "**the counts were counted again from the lists**. The value the shell counted is "
         f"{_rc_run} and the length of the list is {_rc_lst}. The list was read from the classification files on "
-        "disk, so that is the single source - the shell counter stays 0 for a variant whose "
+        "disk, so that is the single source - the shell counter stays 0 for a seed execution whose "
         "classification JSON could not be read (`Argument list too long`).")
 d["report_counts"] = _rc_lst
 
@@ -2683,25 +2746,25 @@ if OVERLAP:
     _ov, _nmut = {}, max(1, int(nrun))
     for _r in OVERLAP:
         _k = re.sub(r"0x[0-9a-f]+", "0xX", str(_r.get("head") or ""))[:110]
-        _ov.setdefault(_k, {"signature": _k, "count": 0, "variants": set(),
+        _ov.setdefault(_k, {"signature": _k, "count": 0, "executions": set(),
                             "target_hit": _r.get("target_hit")})
         _ov[_k]["count"] += 1
-        _ov[_k]["variants"].add(_r.get("variant"))
+        _ov[_k]["executions"].add(_r.get("execution"))
     d["overlap"] = {
         "_why": "**the background and the target overlap**. It is a report that was buried as background but hit the "
                 "target function. It is **not raised automatically** as the pair's `reported` - it is counted only when "
-                "the rate per variant is clearly higher than the baseline's. Otherwise it is "
+                "the rate per execution is clearly higher than the baseline's. Otherwise it is "
                 "'overlapping - awaiting a judgement' and a person looks at it.",
-        "mutations": _nmut,
+        "executions": _nmut,
         "signatures": [{
             "signature": v["signature"], "count": v["count"],
-            "variants_hit": len(v["variants"]),
-            "per_mutation": round(v["count"] / _nmut, 3),
+            "executions_hit": len(v["executions"]),
+            "per_execution": round(v["count"] / _nmut, 3),
             "baseline_count": _bl.get(v["signature"], 0),
             "target_hit": v["target_hit"],
-            "state": ("clearly more frequent under the variants - a candidate for a person to look at"
+            "state": ("clearly more frequent under repeated seed executions - a candidate for a person to look at"
                       if _bl.get(v["signature"], 0) == 0
-                      and len(v["variants"]) >= max(2, _nmut // 2)
+                      and len(v["executions"]) >= max(2, _nmut // 2)
                       else "overlapping - awaiting a judgement"),
         } for v in sorted(_ov.values(), key=lambda x: -x["count"])][:8],
     }
@@ -2709,11 +2772,17 @@ _note = os.environ.get("JUDGE_NOTE") or ""
 if _note:
     d["judge_note"] = _note
     d["verdict_why"] = ((d.get("verdict_why") or "") + " " + _note).strip()
+import oracle as _final_oracle
+_bg_final = _final_oracle.frequent_heads(P(out), extra=[d])
+d = _final_oracle.rejudge_result(
+    d, _HAR, _bg_final, _final_oracle.in_scope_fns(),
+    _final_oracle.kernel_prefixes(kern))
+verdict = d["verdict"]
 _t.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n")
 os.replace(_t, res)
 print(f"  → {res}")
 _tri = int(os.environ.get("TRIALS", "1"))
-print(f"    verdict={verdict}/{os.environ.get('RUN_STATE') or 'ran'}  {nrun} variant runs"
+print(f"    verdict={verdict}/{os.environ.get('RUN_STATE') or 'ran'}  {nrun} seed executions"
       + (f"x{_tri} trials = {os.environ.get('NEXEC')} runs" if _tri > 1 else "")
       + f"(dropped {nskip} · run failed {nfail}"
       f"· oracle failed {os.environ.get('NORACLE', '0')})  "
@@ -2731,6 +2800,8 @@ if int(rs):
           f"A person has to look at them")
 PYVERDICT
 
+VERDICT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["verdict"])' "$RES")
+
 if [ "$VERDICT" = reported ] && [ ! -f "$GEN/harness/pinned/$cid.json" ]; then
   mkdir -p "$GEN/harness/pinned/seeds/$cid"
   cp "$H0" "$GEN/harness/pinned/$cid.json"
@@ -2746,19 +2817,19 @@ except (OSError, ValueError):
 o = H.get("oracle") or []
 o = o if isinstance(o, list) else [o]
 d = {"cand_id": H.get("cand_id"), "kernel": kern,
-     "rng_seed": seed, "reported_variant": int(hit) if str(hit).lstrip("-").isdigit() else None,
+     "rng_seed": seed, "reported_execution": int(hit) if str(hit).lstrip("-").isdigit() else None,
      "verdict_file": pathlib.Path(res).name,
      "oracle": [{k: v for k, v in (x or {}).items()
                  if k in ("kind", "spec", "predicate", "control", "where",
                           "object", "mask", "point", "probe", "assert")}
                 for x in o],
      "_why": "**it is the oracle specification that produced the report**. Even if a regeneration replaces it, "
-             "a re-measurement uses the pinned harness and this random seed - so the variant that produced the "
+             "a re-measurement uses the pinned harness and this random seed - so the execution that produced the "
              "report comes out under the same number again. To measure a sibling branch, PINNED_OFF=1."}
 pathlib.Path(os.environ["PIN_SPEC"]).write_text(
     json.dumps(d, ensure_ascii=False, indent=1) + "\n")
 print(f"  pinned: wrote the oracle specification into {os.environ['PIN_SPEC']} "
-      f"(kinds {[x.get('kind') for x in d['oracle']]} · variant {d['reported_variant']})")
+      f"(kinds {[x.get('kind') for x in d['oracle']]} · execution {d['reported_execution']})")
 PY
   echo "  pinned: put the harness that produced the report into harness/pinned/$cid.json - a regeneration does not overwrite it"
 fi

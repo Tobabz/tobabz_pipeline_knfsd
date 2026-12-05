@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xdr
+import concurrency
 
 HERE = pathlib.Path(__file__).resolve().parent
 S2 = HERE.parent
@@ -375,9 +376,9 @@ def check(T, R, harness, seed, warn_out=None):
                                f"(the ones it knows are {list(CONN_ACTIONS)})")
                 if h.get("proc") or h.get("ops"):
                     bad.append(f"{w}: a connection-action step carries no proc or ops")
-                if h.get("expect"):
+                if h.get("expect_reply"):
                     bad.append(f"{w}: a connection action returns no status - "
-                               f"it carries no expect")
+                               f"it carries no expect_reply")
                 if (s2.get("args") or {}):
                     bad.append(f"{w}: a connection-action step has no seed field "
                                f"{sorted(s2.get('args') or {})}")
@@ -404,17 +405,18 @@ def check(T, R, harness, seed, warn_out=None):
                     dom = T.result_status(prog, proc)
                 except xdr.XdrError:
                     dom = None
-                exp = h.get("expect")
+                exp = h.get("expect_reply")
                 if dom:
                     if exp is None:
-                        bad.append(f"{w}: `expect` is missing - there is no telling what to compare with "
+                        bad.append(f"{w}: `expect_reply` is missing - there is no telling what to compare with "
                                    f"(possible: {sorted(dom)[:6]}...)")
-                    elif exp not in dom:
-                        bad.append(f"{w}: expect {exp!r} is not a result status of "
+                    elif exp not in dom and not str(exp).startswith("RPC_"):
+                        bad.append(f"{w}: expect_reply {exp!r} is not a result status of "
                                    f"{prog} {proc} (possible: {sorted(dom)})")
                 elif exp not in (None, ""):
-                    bad.append(f"{w}: {prog} {proc} returns no status - "
-                               f"expect {exp!r} cannot be set")
+                    if not str(exp).startswith("RPC_"):
+                        bad.append(f"{w}: {prog} {proc} returns no result status - "
+                                   f"expect_reply {exp!r} must name an RPC_* reply or be empty")
             if h.get("ops") is not None:
                 bad += check_compound(T, R, h, s2, w, prog, proc)
                 continue
@@ -579,31 +581,12 @@ def check(T, R, harness, seed, warn_out=None):
                         f"it is sent **one after another**. If a race was to be measured, this harness "
                         f"does not measure it (if a contend points at this step, it overlaps with that)")
             continue
-        if _lab_lockd_threads() == 1:
-            progs_g = {h.get("prog") or "" for _i, h in members}
-            for _i, _h in members:
-                for _j, _c in at_of.get(_i, []):
-                    progs_g.add(_c.get("prog") or "")
-            if progs_g and all(x.startswith("nlm") for x in progs_g):
-                first = min(i for i, _h in members)
-                induces = [i for i, h in enumerate(hsteps_[:first])
-                           if "BLOCKED" in str(h.get("expect") or "")]
-                if induces:
-                    note.append(
-                        f"overlap {g!r}: NLM steps do not overlap inside lockd, but "
-                        f"steps{induces} is a blocking lock, so **it can overlap with the "
-                        f"callback completion on rpciod** (`fs/lockd/svclock.c:937-945`). That window is "
-                        f"set by the callback's soft timeout - it is not adjustable "
-                        f"with a client knob (lab.json server_concurrency)")
-                else:
-                    warn.append(
-                        f"overlap {g!r}: all its members are NLM {sorted(progs_g)} - "
-                        f"lockd has one service thread, so NLM requests do not run concurrently "
-                        f"inside the server (`fs/lockd/svc.c:351`). Only the transfer overlaps and "
-                        f"the handling is serial. **This harness cannot express a race** - "
-                        f"the reach is measured but S4 skips it. A race has to put an nfsd request for the "
-                        f"same file in `contend`, or pair it with an rpciod callback completion by putting "
-                        f"a blocking lock in front (lab.json server_concurrency)")
+        _limit = concurrency.overlap_limit(
+            g, members, at_of, hsteps_, _lab_lockd_threads())
+        if _limit and _limit.get("note"):
+            note.append(_limit["note"])
+        elif _limit:
+            warn.append(_limit["why"])
         idxs = sorted(i for i, _h in members)
         if idxs != list(range(idxs[0], idxs[0] + len(idxs))):
             bad.append(
@@ -659,7 +642,7 @@ def check(T, R, harness, seed, warn_out=None):
                     bytes.fromhex(v_)
                 except ValueError:
                     bad.append(f"{blk}[{i}].{p_}: {hex_why(v_)}. "
-                               f"it is the same rule as a slot and the mutator")
+                               f"it is the same rule as a slot and an exact seed")
 
     for blk in ("steps", "teardown", "contend"):
         for i, (h, s2) in enumerate(zip(harness.get(blk) or [], seed.get(blk) or [])):

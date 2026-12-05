@@ -70,7 +70,7 @@ def check(o):
     if not str((o or {}).get("control") or "").strip() \
             and not isinstance((o or {}).get("control"), dict):
         bad.append("a log oracle has to have a **control** too - to see whether that line fires "
-                   "only because of the trigger, a normal-value variant is needed (`control`)")
+                   "only because of the trigger, a normal-value request is needed (`control`)")
     return bad
 
 

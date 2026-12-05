@@ -22,6 +22,7 @@ cyber_filter · connection · timeout · bad_json · other · auth).
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import re
 import sys
@@ -39,6 +40,9 @@ def now():
 
 
 def round_dir(at):
+    private = os.environ.get("LLM_GATE_ROOT", "").strip()
+    if private:
+        return pathlib.Path(private).resolve()
     p = pathlib.Path(at or ".").resolve()
     if p.is_file():
         p = p.parent
@@ -48,6 +52,24 @@ def round_dir(at):
         if q.name.startswith("round-") and q.parent.name == "runs":
             return q
     return p
+
+
+def closed_round(rd):
+    p = pathlib.Path(rd) / "round.json"
+    if not p.is_file():
+        return False
+    try:
+        return (json.loads(p.read_text(encoding="utf-8")) or {}).get("state") == "done"
+    except (OSError, ValueError):
+        return False
+
+
+def refuse_closed_write(rd):
+    if not closed_round(rd):
+        return False
+    print(f" !! refusing to write the LLM gate of completed round {rd}; "
+          "post-round agents must use a private LLM_GATE_ROOT", file=sys.stderr)
+    return True
 
 
 def rows(rd):
@@ -217,19 +239,27 @@ def main(argv):
     a = ap.parse_args(argv[1:])
     rd = round_dir(a.at)
     if a.cmd == "check":
+        if refuse_closed_write(rd):
+            return 2
         return cmd_check(rd, a.stage)
     if a.cmd == "note":
+        if refuse_closed_write(rd):
+            return 2
         if not a.args:
             print("write an rc", file=sys.stderr)
             return 2
         return cmd_note(rd, a.args[0], a.stage, a.id, a.err or " ".join(a.args[1:]))
     if a.cmd == "halt":
+        if refuse_closed_write(rd):
+            return 2
         kind = a.args[0] if a.args else "manual"
         why = " ".join(a.args[1:]) or a.err or "closed by hand"
         d = write_halt(rd, kind, why, a.until, a.stage, a.id)
         print(f"  closed the gate ({d['kind']}) -> {rd / HALT}")
         return 0
     if a.cmd == "open":
+        if refuse_closed_write(rd):
+            return 2
         p = rd / HALT
         if p.is_file():
             p.rename(rd / f"LLM_HALT.{now().replace(':', '')}.json")
@@ -238,6 +268,8 @@ def main(argv):
             print("  the gate is already open")
         return 0
     if a.cmd == "budget":
+        if refuse_closed_write(rd):
+            return 2
         return cmd_budget(rd, a.tokens, a.calls)
     if a.cmd == "path":
         print(rd / HALT)

@@ -14,7 +14,6 @@ srv() { srv_in "$@"; }
 T=/sys/kernel/debug/tracing
 K=/sys/kernel/debug/kmemleak
 P="python3 $S2/bin/probe_oracle.py"
-I="python3 $S2/bin/inject_oracle.py"
 mkdir -p "$(dirname "$W")"
 
 has_probe() { $P --has "$H" >/dev/null 2>&1; }
@@ -151,67 +150,6 @@ print(f"  the observations -> {sys.argv[1]} (hits "
       + ")")
 PY
   ;;
-inject-arm)
-  $I --has "$H" >/dev/null 2>&1 || { echo "  there is no inject oracle"; exit 0; }
-  KERNEL="$KERNEL" $I --arm "$H" --kernel "$KERNEL" > "$W.inject.cmds" \
-    2> "$W.inject.why" || {
-    echo "  !! could not build the injection commands:" >&2; cat "$W.inject.why" >&2; exit 2; }
-  sed 's/^/    /' "$W.inject.why" 2>/dev/null | head -4
-  srv "sudo bash -c 'cat > /tmp/bt.inject'" < "$W.inject.cmds" || exit 1
-  srv "sudo bash -ex /tmp/bt.inject" </dev/null > "$W.inject.out" 2>&1 || {
-    echo "  !! could not set the injection up - the broken lines:" >&2
-    grep -E "^\+" "$W.inject.out" | tail -2 >&2
-    tail -3 "$W.inject.out" >&2; exit 3; }
-  srv "sudo bash -c 'cat /sys/kernel/debug/fail_function/times 2>/dev/null;
-       cat /sys/kernel/debug/fail_function/inject 2>/dev/null;
-       cat /sys/kernel/debug/failslab/times 2>/dev/null'" </dev/null \
-    > "$W.inject.armed.txt" 2>/dev/null || true
-  echo "  set the injection up ($(tr '\n' ' ' < "$W.inject.armed.txt"))"
-  ;;
-inject-check)
-  $I --has "$H" >/dev/null 2>&1 || exit 0
-  $I --fired > "$W.inject.fired.cmds"
-  srv "sudo bash -c 'cat > /tmp/bt.injfired'" < "$W.inject.fired.cmds" || exit 1
-  srv "sudo bash /tmp/bt.injfired" </dev/null > "$W.inject.fired.out" 2>/dev/null || true
-  W="$W" python3 - <<'PY'
-import json, os, pathlib, re
-w = pathlib.Path(os.environ["W"])
-t = (pathlib.Path(f"{w}.inject.fired.out").read_text(errors="replace")
-     if pathlib.Path(f"{w}.inject.fired.out").is_file() else "")
-
-
-def num(k):
-    m = re.search(rf"{k}=(-?\d+)", t)
-    return int(m.group(1)) if m else None
-
-
-ff, fs, hits = num("ff_times"), num("fs_times"), num("dmesg_hits")
-fired = (ff == 0) or (fs == 0)
-rec = {"fired": bool(fired), "ff_times": ff, "fs_times": fs,
-       "dmesg_forcing_lines": hits,
-       "why": ("times went down to 0 - the injection fired" if fired else
-               f"times is still there (fail_function {ff} · failslab {fs}) - "
-               f"**the injection did not fire**. The 'no report' of that run is not a "
-               f"measurement")}
-pathlib.Path(f"{w}.inject.fired.json").write_text(
-    json.dumps(rec, ensure_ascii=False))
-print(f"  the injection fired: {rec['fired']} (fail_function times={ff} · failslab times={fs}"
-      + (f" · dmesg {hits} lines" if hits is not None else "") + ")")
-PY
-  ;;
-inject-off)
-  $I --has "$H" >/dev/null 2>&1 || exit 0
-  $I --off > "$W.inject.off.cmds"
-  srv "sudo bash -c 'cat > /tmp/bt.injoff'" < "$W.inject.off.cmds" || exit 1
-  srv "sudo bash /tmp/bt.injoff" </dev/null >/dev/null 2>&1 || true
-  LEFT=$(srv "sudo bash -c 'cat /sys/kernel/debug/fail_function/times 2>/dev/null;
-          cat /sys/kernel/debug/failslab/times 2>/dev/null'" </dev/null 2>/dev/null \
-         | tr -d ' \r\n')
-  case "$LEFT" in
-    *[1-9]*) echo "  !! the injection is still set up (times=$LEFT) - the next run would be contaminated" >&2; exit 1;;
-  esac
-  echo "  took the injection off (times is 0)"
-  ;;
 clean)
   detach
   srv "sudo bash -c 'cat $T/kprobe_events'" </dev/null > "$W.after.txt" 2>/dev/null || true
@@ -222,6 +160,6 @@ clean)
   echo "  took the observations off (kprobe_events is empty)"
   ;;
 *)
-  echo "unknown mode: $MODE (arm|read|clean|inject-arm|inject-check|inject-off)" >&2
+  echo "unknown mode: $MODE (arm|read|clean)" >&2
   exit 2;;
 esac

@@ -28,8 +28,7 @@ A_RULES = [
     ("alloc_failure",
      r"allocation fails|allocation failure|fails to allocate|credential "
      r"allocation|rpc_create|memory pressure|under memory|\bENOMEM\b",
-     "it is the premise of an error path - an allocation has to fail. It cannot be made with a request and "
-     "is made only with the **inject oracle (failslab)**. It has to be an allocation with a dedicated cache"),
+     "allocation failure is policy-excluded: it cannot be caused by a natural remote request in this pipeline"),
     ("upper_server_role",
      r"metadata server|pNFS .*mount|controlled by the peer|re-?export",
      "that premise only becomes true if **we play the upstream server** (the side the target server uses as "
@@ -165,6 +164,10 @@ def line_hit(rd, cid, loc):
             "branch_before": prev}
 
 
+def path_was_driven(reach, s4_record):
+    return bool((reach or {}).get("drove_path") or (s4_record or {}).get("drove"))
+
+
 def diagnose(rd, cid, lab):
     inb = load(rd / "1_llm/pool/inbox" / f"{cid}.json") or {}
     h = load(rd / "2_gen/harness" / f"{cid}.json")
@@ -173,7 +176,7 @@ def diagnose(rd, cid, lab):
     offp = load(rd / "off_profile" / f"{cid}.json")
     fz = sorted((rd / "4_fuzz/fuzz").glob(f"{cid}.*.json")) \
         if (rd / "4_fuzz/fuzz").is_dir() else []
-    fz = [load(p) for p in fz if not p.name.endswith(".jsonl")]
+    fz = [load(p) for p in fz if p.name.count(".") == 2]
     hyp = inb.get("hypothesis") or {}
     f = harness_facts(h) if h else None
 
@@ -193,8 +196,8 @@ def diagnose(rd, cid, lab):
             how = (f"deferred_wait_s={f['deferred_wait_s']} - the harness language has "
                    f"no waiting step")
         elif kind == "alloc_failure":
-            met = "inject" in f["oracle_kinds"]
-            how = f"the oracle strands {f['oracle_kinds']}"
+            met = False
+            how = "policy-excluded: forced kernel faults are not part of the pipeline"
         elif kind in ("packet_shape", "cpu_timing", "upper_server_role"):
             met = False
             how = f"the action vocabulary of the harness language: RPC steps + {f['actions'] or 'no connection action'}"
@@ -237,7 +240,7 @@ def diagnose(rd, cid, lab):
     elif reach.get("run") != "ok":
         cat = "d" if str(reach.get("run")) in ("measure_failed", "error") else "b"
         why = f"run={reach.get('run')} — {str(reach.get('gate_why'))[:200]}"
-    elif not reach.get("drove_path"):
+    elif not path_was_driven(reach, s4r):
         cat = "b"
         why = (f"it did not drive the path - where it disagreed "
                f"{reach.get('first_mismatch')}")
@@ -270,8 +273,8 @@ def diagnose(rd, cid, lab):
         "location": hyp.get("location"),
         "entered_s4": bool(fz),
         "s4": [{"kernel": x.get("kernel"), "verdict": x.get("verdict"),
-                "mutations_run": (x.get("mutations") or {}).get("run"),
-                "drove_path": (x.get("mutations") or {}).get("drove_path"),
+                "executions_run": (x.get("executions") or x.get("mutations") or {}).get("run"),
+                "drove_path": (x.get("executions") or x.get("mutations") or {}).get("drove_path"),
                 "time_budget_hit": x.get("time_budget_hit")} for x in fz if x],
         "s3": {k: reach.get(k) for k in (
             "run", "drove_path", "first_mismatch", "reach", "reached_n",
@@ -294,7 +297,7 @@ def targets(rd):
     out = {}
     for p in sorted((rd / "4_fuzz/fuzz").glob("*.json")) \
             if (rd / "4_fuzz/fuzz").is_dir() else []:
-        if p.name.endswith(".jsonl"):
+        if p.name.count(".") != 2:
             continue
         d = load(p) or {}
         if d.get("verdict") and d["verdict"] != "reported":
@@ -310,22 +313,22 @@ TIME_KEYS = ("gap_ms", "\"repeat\"")
 
 def s4_record(rd, cid, fz):
     out = {"pairs": [], "runs": 0, "drove": 0, "executions": 0,
-           "budget_hit": False, "time_axis": 0, "mut_files": 0,
+           "budget_hit": False,
            "oracle_kinds": [], "oracle_fired": None,
-           "_why": "these are facts read from the `mutations` and `oracle_runs` of the verdict file and from "
-                   "the variant directories. `time_axis` is the number of variants the `g_time` axis made "
-                   "(whether the timing premise was shaken)"}
+           "_why": "these are facts read from the `executions` and `oracle_runs` of the verdict file"}
     for x in fz:
         if not x:
             continue
-        m = x.get("mutations") or {}
+        if x.get("verdict") == "not_run":
+            out["not_run"] = x.get("verdict_why") or "S4 did not run"
+        m = x.get("executions") or x.get("mutations") or {}
         out["pairs"].append({"kernel": x.get("kernel"), "verdict": x.get("verdict"),
                              "run": m.get("run"), "drove_path": m.get("drove_path"),
                              "seconds": m.get("seconds"),
                              "budget_hit": x.get("time_budget_hit")})
         out["runs"] += int(m.get("run") or 0)
         out["drove"] += int(m.get("drove_path") or 0)
-        out["executions"] += int(m.get("executions") or 0)
+        out["executions"] += int(m.get("repeats") or m.get("executions") or 0)
         out["budget_hit"] = out["budget_hit"] or bool(x.get("time_budget_hit"))
         orc = x.get("oracle_runs") or {}
         for k in (orc.get("kinds") or []):
@@ -360,15 +363,6 @@ def s4_record(rd, cid, fz):
         out["not_run"] = ("it did not run in this pass - the verdict is not that of the present "
                           "facility (" + " · ".join(_old) + "). It is not 'not reproduced', "
                           "so no strand is assigned")
-    for d in sorted((rd / "4_fuzz/mut").glob(f"{cid}.*")):
-        for q in sorted(d.glob("[0-9]*/seed.json")) + sorted(d.glob("[0-9]*/what.json")):
-            out["mut_files"] += 1
-            try:
-                t = q.read_text()
-            except OSError:
-                continue
-            if any(k in t for k in TIME_KEYS):
-                out["time_axis"] += 1
     return out
 
 
@@ -386,25 +380,16 @@ def s4_split(s4r, prem, hyp):
     if s4r.get("runs") and not s4r.get("drove"):
         return ("b",
                 f"S4 shook it {s4r['runs']} times but **never drove the path once** - "
-                f"the harness cannot push that place (S3 passed, so a variant broke the "
+                f"the exact seed cannot push that place (S3 passed, so the execution broke the "
                 f"path). It is regenerated")
-    txt = " ".join(str(p.get("what") or "") for p in prem).lower() + " " + \
-        " ".join(str(t.get("what") or "") for t in (hyp.get("trigger") or [])).lower()
-    wants_time = any(w in txt for w in TIME_WORDS)
-    if wants_time and not s4r.get("time_axis"):
-        return ("axis",
-                f"the premise is **timing or concurrency** but the variants that were shaken have no time axis "
-                f"(0 time fields across {s4r['mut_files']} variants). Add an S4 mutation axis "
-                f"and shake it again - `g_time` (the overlap ladder and `timing.gap_ms`) did not "
-                f"attach to this harness shape")
     if s4r.get("budget_hit"):
         return ("budget",
-                f"**the budget is used up** - it ran {s4r['runs']} variants (of which "
+                f"**the budget is used up** - it ran the exact seed {s4r['runs']} times (of which "
                 f"{s4r['drove']} drove the path) and the time ended. It does not mean the hypothesis is "
-                f"wrong. Raise the time or the variants and measure again")
+                f"wrong. Recheck the fixed seed and its observation window")
     return ("unknown",
             f"every premise was written, the line was reached and the path was driven {s4r.get('drove')} times, yet "
-            f"no report fired (variants {s4r.get('runs')}, the budget not used up) - "
+            f"no report fired (executions {s4r.get('runs')}, the budget not used up) - "
             f"the hypothesis may be wrong. It is not put in a strand")
 
 

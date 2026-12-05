@@ -23,7 +23,7 @@
     "repeat",
     "why"
    ],
-   "description": "**The control variant** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args`, `slots` or `repeat` (`repeat` if the repetition is the trigger). If you cannot, write the reason in `cannot_why` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
+   "description": "**The control request** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args`, `slots` or `repeat` (`repeat` if the repetition is the trigger). If you cannot, write the reason in `cannot_why` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
    "properties": {
     "step": {
      "type": [

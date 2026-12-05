@@ -1,12 +1,12 @@
-# control - write one **control variant** of that pair
+# control - write one **control request** of that pair
 
 You are not making a new harness. You write a control for **one pair that has already produced a report**.
 
 ## What is asked
 
-That pair produced a target report in S4. But **no control variant is declared** -
-so the confirming run uses 'the harness before the mutation' as its control, and if that harness
-itself produces a report (or the lab produces the same signature), **'the mutation caused it'** cannot be told apart.
+That pair produced a target report in S4. But **no control request is declared** -
+so the confirming run has no declared control request. If the same seed or the lab itself
+produces the observation, the trigger cannot be distinguished from background behavior.
 
 The control is this: **a seed with only the field the trigger fills changed to a normal value.** Nothing
 else is changed - not the steps, not the identity, not the repeats, not the overlap.

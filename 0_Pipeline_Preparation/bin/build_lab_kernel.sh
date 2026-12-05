@@ -30,20 +30,7 @@ MK=(make -C "$SRC" O="$O" CC=clang HOSTCC=clang LLVM_IAS=1)
 
 delta() {
   case "$1" in
-    kasan) echo "-e FAULT_INJECTION -e FAIL_FUNCTION -e FAILSLAB
-                 -e FAULT_INJECTION_DEBUG_FS -e FUNCTION_ERROR_INJECTION
-                 -e BPF_KPROBE_OVERRIDE -e DEBUG_FS" ;;
-    kcsan) echo "-e KCSAN -d KASAN -d KMSAN -d GCOV_KERNEL" ;;
     gcov)  echo "-e GCOV_KERNEL -e GCOV_PROFILE_ALL -d KASAN -d KCSAN -d KMSAN" ;;
-    kmsan) echo "-d KASAN -d KASAN_GENERIC -d KASAN_SW_TAGS -d KCSAN
-                 -d GCOV_KERNEL -d GCOV_PROFILE_ALL -d KFENCE
-                 -d FAULT_INJECTION -d FAIL_FUNCTION -d FAILSLAB
-                 -d FAULT_INJECTION_DEBUG_FS
-                 -e DEBUG_KERNEL -e KMSAN -e KMSAN_CHECK_PARAM_RETVAL
-                 -d INIT_STACK_ALL_ZERO -d INIT_STACK_ALL_PATTERN
-                 -e INIT_STACK_NONE -e DEBUG_FS
-                 -d KEXEC_HANDOVER
-                 -d DEBUG_KMEMLEAK -d DEBUG_KMEMLEAK_AUTO_SCAN" ;;
     *) echo "" ;;
   esac
 }
@@ -91,4 +78,4 @@ tar czf "$TAR.new" -C "$MODROOT" lib || { echo "tar failed" >&2; exit 1; }
 mv -f "$TAR.new" "$TAR"
 echo "-- done (release $(cat "$O/include/config/kernel.release"))"
 ls -la "$O/arch/x86/boot/bzImage" "$TAR" | sed 's/^/    /'
-grep -E "^CONFIG_(KASAN|KCSAN|KMSAN|GCOV_PROFILE_ALL|FAULT_INJECTION|FAIL_FUNCTION|FAILSLAB|FUNCTION_ERROR_INJECTION|INIT_STACK)" "$O/.config" | sed 's/^/    /'
+grep -E "^CONFIG_(KASAN|KCSAN|KMSAN|GCOV_PROFILE_ALL|INIT_STACK)" "$O/.config" | sed 's/^/    /'

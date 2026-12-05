@@ -2,15 +2,15 @@
 """ - the **control-only call** for a reported pair.
 
 When S4 produced a reported but that pair has no declared control (silent · cannot · invalid ·
-only-before-the-mutation), it asks once about that **one** pair. It does not run the whole generation again.
+exact-seed control), it asks once about that **one** pair. It does not run the whole generation again.
 
-Input: the candidate record · the harness · the seed · the variant that produced the reported · the field role table · the oracle kind
+Input: the candidate record · the harness · the seed execution that produced the report · the field role table · the oracle kind
 Output: {cand_id, control: {...} | null, cannot_why}   (schemas/control.json)
 
 · The static check: it has to **differ in bytes** from the trigger and that seed has to **pass the checks**
   (that is, encode). If it fails, the reason is attached and it asks **once** more.
-· If there is still none, the confirming run goes with 'no control' (the control before the mutation).
-· A control it gets is written into **the harness of the variant directory that produced that report** - the
+· If there is still none, the confirming run goes with 'no control' (the exact-seed harness alone).
+· A control it gets is written into **the harness of the execution directory that produced that report** - the
   confirming run reads that file. The trigger bytes are not touched.
 """
 import argparse
@@ -37,7 +37,7 @@ def _pair_bits(pair):
 
 def hit_dir(mut, pair, conf):
     cid, kern = _pair_bits(pair)
-    src = (conf or {}).get("source_mutation")
+    src = (conf or {}).get("source_execution") or (conf or {}).get("source_mutation")
     if src:
         p = pathlib.Path(src)
         if p.is_dir():
@@ -125,7 +125,7 @@ def cmd_prompts(a):
         conf = _read(fz / (pair + ".afile_confirm.json"))
         d = hit_dir(a.mut, pair, conf)
         if d is None:
-            print("  !! " + pair + ": there is no reproduction material (variant directory)")
+            print("  !! " + pair + ": there is no reproduction material (execution directory)")
             continue
         hp, sp = d / "harness.json", d / "seed.json"
         if not hp.is_file() or not sp.is_file():
@@ -134,11 +134,11 @@ def cmd_prompts(a):
         h, sd = _read(hp), _read(sp)
         res = _read(fz / (pair + ".json"))
         tr = (res.get("target_reports") or [])[:3]
-        L = ["# write the **control variant** of " + pair, "",
+        L = ["# write the **control execution** of " + pair, "",
              "this pair produced a **target report** in S4 (oracle: "
              + (", ".join(r.get("oracles") or []) or "?") + " · grade "
              + str(r.get("grade") or "?") + "). But there is no declared control, so the confirming "
-             "run used 'the harness before the mutation' as its control, and the verdict now is **"
+             "run used the base S2 seed as its control, and the verdict now is **"
              + str(r.get("confirm") or "no confirming run") + "**.", ""]
         if r.get("confirm_why"):
             L += ["- the confirming run: " + str(r["confirm_why"]), ""]

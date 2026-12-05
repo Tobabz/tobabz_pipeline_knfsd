@@ -4,6 +4,8 @@ S3="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$S3/.." && pwd)"
 PREP="${PREP:-$ROOT/0_Pipeline_Preparation}"
 S2="${S2:-$ROOT/2_LLM_Harness_Seed_Generator}"
+EXEC_S2="${S2_PRECISION_EXEC_S2:-$S2}"
+EXEC_RUNNER="${S2_PRECISION_RUNNER:-$S3/bin/run_harness.py}"
 GEN="${GEN:?GEN is missing - the round 2_gen has to be given (for example runs/<round>/2_gen)}"
 LAB_JSON="${LAB_JSON:-$PREP/lab.json}"
 V="$PREP/work/vm"
@@ -25,11 +27,13 @@ if [ -f "$G" ] && [ "$G" -nt "$H" ]; then
   exit 6
 fi
 
+if [ "${S2_PRECISION_REFEREE:-0}" != 1 ]; then
 python3 "$S2/bin/provenance.py" admit "$H" >/dev/null 2>&1 || {
   echo "the harness's provenance stamp does not match the current S2:" >&2
   python3 "$S2/bin/provenance.py" admit "$H" >&2
   exit 6
 }
+fi
 
 eval "$(GCOV_PREFIX="${GCOV_PREFIX:-}" python3 - "$LAB_JSON" "$KERNEL" <<'PY'
 import json, os, sys
@@ -58,24 +62,86 @@ mapfile -t FILES < <(python3 -c "
 import json,sys
 h=json.load(open('$H'))
 fs={t['file'] for t in h.get('reach_targets') or [] if t.get('file')}
+tp=h.get('trigger_point') or {}
+if tp.get('file'): fs.add(tp['file'])
+fs.update(g.get('file') for g in h.get('path_gates') or [] if g.get('file'))
+fs.update(f for f in (h.get('expected_order_files') or {}).values() if f)
 print('\n'.join(sorted(fs)))")
 [ "${#FILES[@]}" -gt 0 ] || { echo "reach_targets has no file" >&2; exit 2; }
 
-mkdir -p "$OUT/run" "$OUT/gcov" "$OUT/reach"
+mkdir -p "$OUT/run" "$OUT/gcov" "$OUT/reach" "$OUT/trace/plan" \
+         "$OUT/trace/background" "$OUT/signals"
 echo "-- $cid  kernel $KERNEL (srv $SRV_PORT / cli $CLI_PORT)"
 echo "  ${#FILES[@]} target files: ${FILES[*]}"
+
+if ! PREP="$PREP" LAB_JSON="$LAB_JSON" KERNEL="$KERNEL" \
+     bash "$S3/bin/lab_health.sh"; then
+  exit 75
+fi
+
+AVAIL="$OUT/trace/plan/$cid.available"
+SYMS="$OUT/trace/plan/$cid.kallsyms"
+PLAN="$OUT/trace/plan/$cid.json"
+TRACE="$OUT/trace/$cid.txt"
+BOOT_ID=$(srv 'cat /proc/sys/kernel/random/boot_id' </dev/null | tr -d '\r')
+srv 'sudo cat /sys/kernel/tracing/available_filter_functions' </dev/null > "$AVAIL" || exit 1
+srv 'sudo cat /proc/kallsyms' </dev/null > "$SYMS" || exit 1
+python3 "$S3/bin/s3_order.py" plan "$H" "$AVAIL" "$SYMS" "$PLAN" \
+  --source "$ROOT/0_Pipeline_Preparation/work/src/linux-7.4-rc4" || exit 1
+python3 - "$PLAN" "$AVAIL" "${S3_FILTERS:-}" > "$OUT/trace/plan/$cid.filters" <<'PY'
+import json, pathlib, sys
+d=json.load(open(sys.argv[1]))
+available={line.split()[0] for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.split()}
+if sys.argv[3] and pathlib.Path(sys.argv[3]).is_file():
+    wanted=pathlib.Path(sys.argv[3]).read_text().split()
+else:
+    wanted=d.get("filters") or []
+print("\n".join(fn for fn in wanted if fn in available))
+PY
+FILTER_SHA=$(sha256sum "$OUT/trace/plan/$cid.filters" | cut -c1-16)
+BGTRACE="$OUT/trace/background/${LAB_WORKER_TAG}.${BOOT_ID}.${FILTER_SHA}.txt"
+TPROBE=$(python3 -c "import json;print(json.load(open('$PLAN')).get('trigger_probe') or '')")
+TEVENT="s3_${cid//-/_}"
+TR="/sys/kernel/tracing/instances/s3"
+
+echo "  arming ftrace for the expected order"
+srv "sudo mkdir -p $TR; sudo sh -c 'echo 0 > $TR/tracing_on; echo function > $TR/current_tracer; echo 1 > $TR/options/stacktrace; : > $TR/set_ftrace_filter; : > $TR/trace'" </dev/null || exit 1
+if [ -s "$OUT/trace/plan/$cid.filters" ]; then
+  srv "sudo tee $TR/set_ftrace_filter >/dev/null" \
+    < "$OUT/trace/plan/$cid.filters" || exit 1
+fi
+if [ -n "$TPROBE" ]; then
+  srv "sudo sh -c 'echo p:$TEVENT $TPROBE >> /sys/kernel/tracing/kprobe_events; echo 1 > $TR/events/kprobes/$TEVENT/enable'" \
+    </dev/null || { echo "  !! could not attach the trigger kprobe $TPROBE" >&2; TPROBE=""; }
+fi
+srv "cat > /tmp/s3_trace_marker_server.py" < "$S3/bin/trace_marker_server.py" || exit 1
+srv "sudo sh -c 'test ! -s /run/s3-trace-marker.pid || kill \$(cat /run/s3-trace-marker.pid) 2>/dev/null || true; rm -f /run/s3-trace-marker.pid'" \
+  </dev/null >/dev/null || exit 1
+srv "sudo sh -c 'nohup python3 /tmp/s3_trace_marker_server.py 19123 $TR/trace_marker >/tmp/s3-trace-marker.log 2>&1 & echo \$! > /run/s3-trace-marker.pid'" \
+  </dev/null >/dev/null || exit 1
+sleep 1
+
+if [ ! -s "$BGTRACE" ]; then
+  srv "sudo sh -c 'echo 1 > $TR/tracing_on'; echo 'S3 BACKGROUND BG_START' | sudo tee $TR/trace_marker >/dev/null" </dev/null || exit 1
+  sleep "${S3_BACKGROUND_S:-2}"
+  srv "echo 'S3 BACKGROUND BG_END' | sudo tee $TR/trace_marker >/dev/null; sudo sh -c 'echo 0 > $TR/tracing_on'; sudo cat $TR/trace; sudo sh -c ': > $TR/trace'" \
+    </dev/null > "$BGTRACE" || exit 1
+fi
 
 echo "  uploading the code, tables, lab, harness and seed to the guest"
 cli "mkdir -p $GUEST_LAB/2/bin $GUEST_LAB/2/xdr $GUEST_LAB/2/out/xdr \
      $GUEST_LAB/2/harness $GUEST_LAB/2/seeds/$cid $GUEST_LAB/3/bin" </dev/null || exit 1
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/lab.py xdr/field_roles.json; do
-  cli "cat > $GUEST_LAB/2/$f" < "$S2/$f" || exit 1
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
+  src="$EXEC_S2/$f"
+  [ -f "$src" ] || src="$S2/$f"
+  [ -f "$src" ] || { echo "missing referee helper: $f" >&2; exit 1; }
+  cli "cat > $GUEST_LAB/2/$f" < "$src" || exit 1
 done
-for f in "$S2"/out/xdr/*.json; do
+for f in "$EXEC_S2"/out/xdr/*.json; do
   cli "cat > $GUEST_LAB/2/out/xdr/$(basename "$f")" < "$f" || exit 1
 done
 cli "cat > $GUEST_LAB/lab.json" < "$LAB_JSON" || exit 1
-cli "cat > $GUEST_LAB/3/bin/run_harness.py" < "$S3/bin/run_harness.py" || exit 1
+cli "cat > $GUEST_LAB/3/bin/run_harness.py" < "$EXEC_RUNNER" || exit 1
 cli "cat > $GUEST_LAB/2/harness/$cid.json" < "$H" || exit 1
 cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$SD" || exit 1
 
@@ -119,13 +185,27 @@ PY
   grace_wait
 fi
 echo "  running the harness"
+srv "sudo dmesg --read-clear >/dev/null; sudo sh -c 'echo 1 > $TR/tracing_on'; echo 'S3 $cid HARNESS_START' | sudo tee $TR/trace_marker >/dev/null" \
+  </dev/null || exit 1
 cli "sudo S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
+  S3_TRACE_MARKER=10.0.0.1:19123 \
   python3 $GUEST_LAB/3/bin/run_harness.py \
   $GUEST_LAB/2/harness/$cid.json $GUEST_LAB/2/seeds/$cid/0001.json \
   --out /tmp/$cid.result.json" </dev/null | sed 's/^/    /'
 cli "cat /tmp/$cid.result.json" </dev/null > "$OUT/run/$cid.json" || {
   echo "there is no result file - the runner could not write a result" >&2; exit 1; }
 [ -s "$OUT/run/$cid.json" ] || { echo "the result file is empty" >&2; exit 1; }
+
+CHECK_TRANSPORT=$(python3 -c "import json; d=json.load(open('$OUT/run/$cid.json')); s=json.dumps(d); print(1 if d.get('run') == 'transport_error' or 'Cannot assign requested address' in s else 0)" \
+  2>/dev/null || echo 0)
+if [ "$CHECK_TRANSPORT" = 1 ]; then
+  echo "  transport failure - checking the lab before treating it as a candidate failure"
+  if ! PREP="$PREP" LAB_JSON="$LAB_JSON" KERNEL="$KERNEL" \
+       bash "$S3/bin/lab_health.sh"; then
+    rm -f "$OUT/run/$cid.json"
+    exit 75
+  fi
+fi
 
 DEFER=$(python3 -c "
 import json,sys
@@ -137,11 +217,26 @@ if [ "${DEFER:-0}" -gt 0 ]; then
   sleep "$DEFER"
 fi
 
+srv "echo 'S3 $cid HARNESS_END' | sudo tee $TR/trace_marker >/dev/null; sudo sh -c 'echo 0 > $TR/tracing_on'; sudo cat $TR/trace" \
+  </dev/null > "$TRACE" || exit 1
+srv 'sudo dmesg --read-clear' </dev/null > "$OUT/signals/$cid.dmesg" 2>/dev/null || true
+STRONG=0
+grep -qE '(^|[[:space:]])(BUG:|Oops:|Kernel panic|blocked for more than|soft lockup|hard LOCKUP)' \
+  "$OUT/signals/$cid.dmesg" && STRONG=1 || true
+if [ -s "$OUT/run/$cid.json" ]; then
+python3 - "$OUT/run/$cid.json" <<'PY' >/dev/null || STRONG=1
+import json, sys
+raise SystemExit(0 if json.load(open(sys.argv[1])).get("run") != "server_unresponsive" else 1)
+PY
+fi
+srv "sudo sh -c ': > $TR/trace; [ ! -e $TR/events/kprobes/$TEVENT/enable ] || echo 0 > $TR/events/kprobes/$TEVENT/enable; echo '-:$TEVENT' >> /sys/kernel/tracing/kprobe_events 2>/dev/null || true; test ! -s /run/s3-trace-marker.pid || kill \$(cat /run/s3-trace-marker.pid) 2>/dev/null || true; rm -f /run/s3-trace-marker.pid'" \
+  </dev/null >/dev/null 2>&1 || true
+
 echo "  collecting gcov"
 inc=()
 for f in "${FILES[@]}"; do inc+=("$GCOV_PREFIX/$(dirname "$f")"); done
 mapfile -t inc < <(printf '%s\n' "${inc[@]}" | sort -u)
-srv "sudo bash -c 'rm -rf /tmp/gcov-snap && mkdir -p /tmp/gcov-snap && cd $GCOV_ROOT && n=\$(find ${inc[*]} -name \"*.gcda\" -printf x | wc -c) && [ \"\$n\" -gt 0 ] || { echo \"there are 0 .gcda - GCOV_PREFIX is wrong\" >&2; exit 3; } && find ${inc[*]} -name \"*.gcda\" -exec cp --parents {} /tmp/gcov-snap/ \; && tar czf - -C /tmp/gcov-snap .'" </dev/null \
+srv "sudo bash -c 'rm -rf /tmp/gcov-snap && mkdir -p /tmp/gcov-snap && cd $GCOV_ROOT && n=\$(find ${inc[*]} -name \"*.gcda\" -printf x 2>/dev/null | wc -c) && [ \"\$n\" -gt 0 ] || { echo \"there are 0 .gcda - GCOV_PREFIX is wrong\" >&2; exit 3; } && (find ${inc[*]} -name \"*.gcda\" -exec cp --parents {} /tmp/gcov-snap/ \; 2>/dev/null || true) && tar czf - -C /tmp/gcov-snap .'" </dev/null \
   > "$OUT/gcov/$cid.tar.gz"
 GST=$?
 if [ "$GST" -ne 0 ]; then
@@ -154,12 +249,24 @@ if [ "$GST" -ne 0 ]; then
 fi
 echo "    $(du -h "$OUT/gcov/$cid.tar.gz" | cut -f1)"
 
+mapfile -t GATE_LINES < <(python3 - "$H" <<'PY'
+import json, sys
+h=json.load(open(sys.argv[1])); t=h.get("trigger_point") or {}
+if t.get("file") and t.get("line"): print(f"{t['file']}:{t['line']}")
+if t.get("file") and t.get("l5_line"): print(f"{t['file']}:{t['l5_line']}")
+for g in h.get("path_gates") or []:
+    for key in ("line", "reject_line"):
+        if g.get("file") and g.get(key): print(f"{g['file']}:{g[key]}")
+PY
+)
+_line=(); for x in "${GATE_LINES[@]}"; do _line+=(--line "$x"); done
 python3 "$S3/bin/gcov_calls.py" "$OUT/gcov/$cid.tar.gz" "$OUT/gcov/$cid.json" \
-  "${FILES[@]}" | sed 's/^/    /' || exit 1
+  "${FILES[@]}" "${_line[@]}" | sed 's/^/    /' || exit 1
 
 CTRL_RUN=""
-if python3 "$S2/bin/assert_oracle.py" --has-control "$H" >/dev/null 2>&1; then
-  echo "  a machine oracle with a control - running the control variant too (it is outside the gcov window)"
+if [ "${S2_PRECISION_REFEREE:-0}" != 1 ] && \
+   python3 "$S2/bin/assert_oracle.py" --has-control "$H" >/dev/null 2>&1; then
+  echo "  a machine oracle with a control - running the control request too (it is outside the gcov window)"
   CSD="$OUT/run/$cid.control.seed.json"
   if python3 "$S2/bin/assert_oracle.py" --control-seed "$H" "$SD" "$CSD" \
        | sed 's/^/    /'; then
@@ -182,6 +289,7 @@ if not d.get("drove_path"):
           "(S4 writes it as unjudged). A control has to be the one with only the trigger value "
           "changed to a normal one")
 PY
+
     else
       echo "    !! there is no result file for the control run - leaving it with no control" >&2
     fi
@@ -332,7 +440,7 @@ except (OSError, ValueError) as _e:
 pathlib.Path(sys.argv[4]).parent.parent.joinpath(".last_cand").write_text(h["cand_id"])
 for _o in out["oracle_observed"]:
     print(f"    the oracle step steps[{_o['i']}] {_o['proc']}: observed {_o['distinct']} "
-          f"(expect {_o['expect']}) - **the verdict is judge.py's to make**")
+          f"(expect_reply {_o['expect_reply']}) - **the verdict is judge.py's to make**")
 if out["isolation"]["posix_locks_delta"] not in ("0", 0, "unmeasured"):
     print(f"    !! the POSIX locks changed by {out['isolation']['posix_locks_delta']} "
           f"between before and after the measurement - this candidate left state behind and the next candidate's measurement runs on top of it "
@@ -356,4 +464,27 @@ if out["undrivable_missing"]:
           f"It is not regenerated")
 if out["missing"]:
     print(f"  what was not reached: {out['missing']}")
+PY
+
+ORDER_TMP="$OUT/reach/$cid.order.json"
+_strong=(); [ "$STRONG" = 1 ] && _strong=(--strong-signal)
+python3 "$S3/bin/s3_order.py" judge "$PLAN" "$TRACE" "$OUT/gcov/$cid.json" \
+  "$cid" "$ORDER_TMP" "${_strong[@]}" --harness-window || exit 1
+S3_BIN="$S3/bin" python3 - "$OUT/reach/$cid.json" "$ORDER_TMP" "$PLAN" "$BGTRACE" "$cid" <<'PY'
+import importlib.util, json, os, pathlib, sys
+reachp, orderp, planp, bgp = map(pathlib.Path, sys.argv[1:5])
+cid = sys.argv[5]
+r=json.loads(reachp.read_text()); o=json.loads(orderp.read_text()); p=json.loads(planp.read_text())
+q=pathlib.Path(os.environ['S3_BIN'])/'s3_order.py'
+spec=importlib.util.spec_from_file_location('_ord', q)
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+fns={x for xs in p.get('traceable',{}).values() for x in xs}
+bev=[x['function'] for x in m.events(bgp.read_text(errors='replace'), cid, fns, 'BG')]
+borders={k:m.order_result(v, bev) for k,v in p.get('traceable',{}).items()}
+o['background_order']={'passed': all(x['passed'] for x in borders.values()),
+                       'orders': borders, 'observed': bev}
+r.update(o); reachp.write_text(json.dumps(r,ensure_ascii=False,indent=1)+'\n')
+orderp.unlink(missing_ok=True)
+print(f"  order={r['order_passed']} trigger_line={r['trigger_line'].get('count')} "
+      f"background_accidental={r['background_order']['passed']} gate={r['gate']}")
 PY

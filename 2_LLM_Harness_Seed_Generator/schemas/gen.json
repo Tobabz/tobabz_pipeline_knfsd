@@ -3,10 +3,11 @@
  "additionalProperties": false,
  "required": [
   "cand_id",
+  "trigger_point",
+  "expected_order",
   "contend",
   "fh",
   "identity",
-  "mutation",
   "oracle",
   "oracle_steps",
   "repeat_blocks",
@@ -17,6 +18,30 @@
  "properties": {
   "cand_id": {
    "type": "string"
+  },
+  "trigger_point": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["file", "line", "function", "condition", "quote"],
+   "properties": {
+    "file": {"type": "string"},
+    "line": {"type": "integer"},
+    "function": {"type": "string"},
+    "condition": {"type": "string"},
+    "quote": {"type": "string"}
+   },
+   "description": "Copy the immutable S1 trigger point byte-for-byte. S2 may not move it."
+  },
+  "expected_order": {
+   "description": "First copy the S1 path array exactly, then only insert evidenced intermediate functions. Verify the original S1 path is a subsequence; never remove or reorder it.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["path", "path_a", "path_b"],
+   "properties": {
+    "path": {"type": "array", "items": {"type": "string"}},
+    "path_a": {"type": "array", "items": {"type": "string"}},
+    "path_b": {"type": "array", "items": {"type": "string"}}
+   }
   },
   "fh": {
    "type": "string",
@@ -80,7 +105,9 @@
      "as",
      "auth",
      "conn",
-     "expect",
+     "expect_reply",
+     "passes",
+     "gate_fields",
      "gss_token",
      "ops",
      "overlap",
@@ -112,13 +139,34 @@
          "type": "string"
         },
         "value": {
-         "type": "string"
+           "type": ["string", "number", "boolean", "array"],
+           "items": {
+            "type": ["string", "number", "boolean"]
+           }
         }
        }
       }
      },
-     "expect": {
-      "type": "string"
+     "expect_reply": {
+      "type": "string",
+      "description": "Exactly one enum token from the procedure table, never a sentence. NULL/void uses an empty string; an RPC-level rejection uses its exact RPC_* token."
+     },
+     "passes": {
+      "type": "array",
+      "items": {"type": "integer", "minimum": 1},
+      "description": "One-based S1 path-gate numbers that this step must pass."
+     },
+     "gate_fields": {
+      "type": "array",
+      "items": {
+       "type": "object", "additionalProperties": false,
+       "required": ["gate", "field"],
+       "properties": {
+        "gate": {"type": "integer", "minimum": 1},
+        "field": {"type": "string", "minLength": 1}
+       }
+      },
+      "description": "Maps each passes gate number to the concrete XDR seed path that encodes its S1 controlled_by field."
      },
      "overlap": {
       "type": "string"
@@ -170,7 +218,7 @@
        "await_callback",
        "wait"
       ],
-      "description": "**a connection-action step.** When it is non-empty this step sends no RPC and shakes the transport layer instead - open (opens a connection by that name; with repeat N, N of them), close (FIN), reset (RST), reconnect (closes it and opens it again). Then proc, args, ops and expect are left empty (prog is used only to pick the port of an open or reconnect). Since nfsd carries state per connection (a 4.1 session is bound to the connection, and nlm_host and nfsd4_conn are cleaned up when it breaks), this is an input that drives server state. listen = **it opens a port to receive the server's callbacks and registers with the local rpcbind** (prog picks the program and version; the server asks rpcbind to find the callback port). wait = **it stops right there** - here `repeat` is **in seconds** (1-256). Use it for a hypothesis where sending nothing while the server's timers, expiries or GC run (lock retries · cache lifetime · host GC) is the input. The total wait of one run is capped (120 seconds by default). await_callback = it waits for one callback and **answers it** (a call the server makes to the client, like an NLM GRANTED_MSG). A hypothesis about a blocked lock being released is written in the order listen -> lock -> block -> release -> await_callback."
+      "description": "**a connection-action step.** When it is non-empty this step sends no RPC and shakes the transport layer instead - open (opens a connection by that name; with repeat N, N of them), close (FIN), reset (RST), reconnect (closes it and opens it again). Then proc, args and ops are left empty and expect_reply describes the absence of a reply (prog is used only to pick the port of an open or reconnect). Since nfsd carries state per connection (a 4.1 session is bound to the connection, and nlm_host and nfsd4_conn are cleaned up when it breaks), this is an input that drives server state. listen = **it opens a port to receive the server's callbacks and registers with the local rpcbind** (prog picks the program and version; the server asks rpcbind to find the callback port). wait = **it stops right there** - here `repeat` is **in seconds** (1-256). Use it for a hypothesis where sending nothing while the server's timers, expiries or GC run (lock retries · cache lifetime · host GC) is the input. The total wait of one run is capped (120 seconds by default). await_callback = it waits for one callback and **answers it** (a call the server makes to the client, like an NLM GRANTED_MSG). A hypothesis about a blocked lock being released is written in the order listen -> lock -> block -> release -> await_callback."
      },
      "auth": {
       "type": "string",
@@ -181,11 +229,11 @@
        "tls",
        "gss_init"
       ],
-      "description": "the **RPC credential** of this step. Empty or sys is AUTH_SYS (the default). null = with no credential. tls = an AUTH_TLS NULL probe (RFC 9289). gss_init = an RPCSEC_GSS INIT (RFC 2203) - it carries a token in the body. tls and gss_init attach **only to the NULL procedure**."
+      "description": "the **RPC credential** of this step. Empty or sys is AUTH_SYS (the default). null = with no credential. tls = an AUTH_TLS NULL probe. gss_init = RPCSEC_GSS INIT and attaches only to NULL. Established-context DATA/INTEGRITY/PRIVACY and DESTROY are not expressible and are classified before generation."
      },
      "gss_token": {
       "type": "string",
-      "description": "the token to send when auth=gss_init (hex). Left empty, a short probe token is used. On any other step, an empty string."
+      "description": "the token for auth=gss_init (even-length hex). When an S1 gate controls this token it must be non-empty. Empty selects the short probe only when no token gate exists. On any other step, an empty string."
      },
      "timeout_s": {
       "type": [
@@ -355,82 +403,6 @@
     }
    }
   },
-  "mutation": {
-   "type": "object",
-   "additionalProperties": false,
-   "required": [
-    "why",
-    "axes"
-   ],
-   "properties": {
-    "why": {
-     "type": "string"
-    },
-    "axes": {
-     "type": "array",
-     "items": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-       "kind",
-       "block",
-       "step",
-       "path",
-       "slot",
-       "values",
-       "why"
-      ],
-      "properties": {
-       "kind": {
-        "type": "string",
-        "enum": [
-         "repeat",
-         "field",
-         "slot"
-        ]
-       },
-       "block": {
-        "type": [
-         "string",
-         "null"
-        ],
-        "description": "steps or teardown. null if kind=slot"
-       },
-       "step": {
-        "type": [
-         "integer",
-         "null"
-        ],
-        "description": "the step number (from 0). null if kind=slot"
-       },
-       "path": {
-        "type": [
-         "string",
-         "null"
-        ],
-        "description": "only when kind=field. Otherwise null"
-       },
-       "slot": {
-        "type": [
-         "string",
-         "null"
-        ],
-        "description": "only when kind=slot. Otherwise null"
-       },
-       "values": {
-        "type": "array",
-        "items": {
-         "type": "string"
-        }
-       },
-       "why": {
-        "type": "string"
-       }
-      }
-     }
-    }
-   }
-  },
   "contend": {
    "type": "array",
    "description": "the contending step - it is not the record's path but what is sent to overlap with it. An empty array if it is not a race candidate.",
@@ -444,7 +416,7 @@
      "conn",
      "at",
      "repeat",
-     "expect",
+     "expect_reply",
      "args",
      "why"
     ],
@@ -474,7 +446,7 @@
       "maximum": 256,
       "description": "it has to match the repeat of the step it overlaps"
      },
-     "expect": {
+     "expect_reply": {
       "type": "string",
       "description": "the expected status of that response. An empty string if there is none"
      },
@@ -506,7 +478,7 @@
   },
   "repeat_blocks": {
    "type": "array",
-   "description": "a repeat block - it repeats from the step that builds the state through the race **as one block**. With a per-step repeat the setup does not run again, so from the second round there is nothing to race with. An empty array if it is not a race candidate.",
+   "description": "a repeat block - it repeats from the step that builds the state through the race **as one block**. Every covered step omits its own repeat key, even when it would be 1. An empty array if it is not a race candidate.",
    "items": {
     "type": "object",
     "additionalProperties": false,
@@ -556,7 +528,6 @@
     "control",
     "debug",
     "field",
-    "inject",
     "kind",
     "no_oracle_why",
     "predicate",
@@ -571,15 +542,14 @@
     "kind": {
      "type": "string",
      "enum": [
-      "sanitizer",
-      "assert",
-      "probe",
-      "leak",
-      "inject",
-      "none",
+       "sanitizer",
+       "assert",
+       "probe",
+       "leak",
+       "none",
       "log"
      ],
-     "description": "**what it is judged by.** Success is a defect verified by a machine oracle (the rule). sanitizer=the kernel prints a report (KASAN · KCSAN · UBSAN, and a kernel WARNING or refcount_t warning belongs here too) · assert=a response assertion (the step · the response field · a comparison · the basis · **the control variant**) · probe=observing kernel state (the function to attach to · the value to read · the expected value) · leak=kmemleak (the object) · inject=it only shows with fault injection (the point to fail · which call · the return value. It is counted as a report but marked \"needs fault injection\"). **none means it cannot be judged by **any** of the five kinds, and that candidate is held back** - then write in why **why each kind does not work**. Do not filter by the kind of defect: a defect that only shows in the response is written as assert. Leave a field that is not used **null** (with kind=sanitizer, step, field, predicate, spec and control are null, and with kind=assert, sanitizer is \"none\") · kind=probe fills attach, read, when, predicate (a `probe.` or `slab.` reference), spec and control · kind=leak only needs spec filled (the verdict is made by kmemleak's baseline, the two scans and the target function) · kind=inject fills inject{target,nth,error,step}, sanitizer (which kernel prints the report) and spec · **log**=a kernel log line that fires only under the trigger (turn the debug mask of nfsd, nfs, rpc or nlm on and write the regex of that line in `match` and the modules to turn on in `debug`. It is a report only when that line does not fire under the control)"
+     "description": "what it is judged by: sanitizer, response assertion, state probe, kmemleak, or a trigger-only kernel log line. none means the enabled kinds cannot judge it"
     },
     "sanitizer": {
      "type": "string",
@@ -594,7 +564,7 @@
     },
     "why": {
      "type": "string",
-     "description": "why that oracle. If kind=none, write why each of **the five kinds** does not work"
+     "description": "why that observation. If kind=none, explain why each enabled kind does not work"
     },
     "step": {
      "type": [
@@ -635,7 +605,7 @@
       "step",
       "why"
      ],
-     "description": "**The control variant** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args` or `slots`. If you cannot, write the reason in `cannot` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
+     "description": "**The control request** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args` or `slots`. If you cannot, write the reason in `cannot` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
      "properties": {
       "step": {
        "type": [
@@ -726,7 +696,7 @@
       "string",
       "null"
      ],
-     "description": "when kind=probe, **where it attaches**: `kprobe:<function>` · `kretprobe:<function>` · `tracepoint:<subsys>:<name>` · `slab:<cache name>`. It attaches through the server guest's tracefs `kprobe_events` (no new tool goes in). `slab:` reads the active object count of /proc/slabinfo before and after the run"
+     "description": "when kind=probe, **where it attaches**: `kprobe:<function>` · `kretprobe:<function>` · `tracepoint:<subsys>:<name>` · `slab:<cache name>`. A function name is legal only when it appears in the prompt's attachable-symbol list; otherwise use a listed caller or tracepoint."
     },
     "read": {
      "type": [
@@ -760,54 +730,16 @@
      "minimum": 0,
      "description": "when kind=probe, **the step the observation happens at** (from 0). The verdict is computed over all the hits of that run - `probe.first` is before the work and `probe.last` after it"
     },
-    "inject": {
-     "type": [
-      "object",
-      "null"
-     ],
-     "additionalProperties": false,
-     "required": [
-      "target",
-      "nth",
-      "error",
-      "step"
-     ],
-     "description": "when kind=inject, **what to fail.** This does not judge - it sets the injection up and sees **whether the kernel in the sanitizer field prints a report**. If a report comes out it is counted separately as `needs fault injection`. It is not set up on the control run (the same input, with no injection)",
-     "properties": {
-      "target": {
-       "type": "string",
-       "description": "the **function** to fail (only one in the kernel's ALLOW_ERROR_INJECTION list - a machine compares it with `0_/evidence/error_inject.<kernel>.txt`) or a **slab cache name** (it fails that cache only)"
-      },
-      "nth": {
-       "type": "integer",
-       "minimum": 1,
-       "description": "**which call** to fail (from 1). On the kernel knob it is space=nth-1 and times=1 - it fails once only"
-      },
-      "error": {
-       "type": [
-        "integer",
-        "string"
-       ],
-       "description": "for a function, the **return value** (negative. -12=-ENOMEM · -5=-EIO · -28=-ENOSPC). For a slab it is unused, but leave it 0"
-      },
-      "step": {
-       "type": "integer",
-       "minimum": 0,
-       "description": "the **trigger step** the injection has to happen at"
-      }
-     }
-    },
     "no_oracle_why": {
      "type": "object",
      "additionalProperties": false,
      "required": [
       "sanitizer",
       "assert",
-      "probe",
-      "leak",
-      "inject"
-     ],
-     "description": "**fill this only when kind=none** - one line per kind on why it does not work. For another kind, leave the five fields empty strings. A machine compares these reasons with **the measured lab facts**: the injection point list (ALLOW_ERROR_INJECTION) · the lab's slab caches · kmemleak being on · which sanitizer labs are on · the number of response fields of that procedure. On a disagreement that fact is attached and it asks again - it does not question reasoning.",
+       "probe",
+       "leak"
+      ],
+     "description": "fill this only when kind=none - one line per enabled observation kind",
      "properties": {
       "sanitizer": {
        "type": "string",
@@ -824,11 +756,7 @@
       "leak": {
        "type": "string",
        "description": "why it cannot be seen with leak (one line)"
-      },
-      "inject": {
-       "type": "string",
-       "description": "why it cannot be seen with inject (one line)"
-      }
+       }
      }
     },
     "debug": {

@@ -134,6 +134,20 @@ fi
 run_stage5
 check_stage5
 
+say "5c. normalizing candidate cards + one same-lens repair call"
+CARD_REVIEW="${S1_CARD_REVIEW:-$out/card_review}"
+python3 "$S1/bin/candidate_repair.py" prepare "$HDIR" "$CARD_REVIEW" "${AG[@]}" \
+  || die "the candidate-card review could not be prepared"
+for a in "${AG[@]}"; do
+  _rp="$CARD_REVIEW/prompts/$a"
+  [ -d "$_rp" ] && compgen -G "$_rp/*.md" >/dev/null || continue
+  LABEL="$label" PAR="$PAR" PREFLIGHT=0 TOKENS="${TOKENS:-$out/../tokens.jsonl}" \
+    bash "$S1/bin/run_codex.sh" hunt "$_rp" "$CARD_REVIEW/calls/$a" "$a" \
+    || echo "  the one repair call failed for at least one $a response; it remains rejected"
+done
+python3 "$S1/bin/candidate_repair.py" apply "$HDIR" "$CARD_REVIEW" "${AG[@]}" \
+  || die "the candidate-card repair results could not be applied"
+
 say "6. the stage-2 checks"
 bad=0
 for a in "${AG[@]}"; do
@@ -161,7 +175,16 @@ python3 "$S1/bin/pool.py" --pool "$out/pool" fold >/dev/null
 after=$(md5sum "$out/pool/candidates.jsonl" | cut -d' ' -f1)
 [ "$before" = "$after" ] || die "fold is not idempotent"
 echo "  fold is idempotent ($before)"
-python3 "$S1/bin/pool.py" --pool "$out/pool" export || die "the ranked queue failed"
+python3 "$S1/bin/pool.py" --pool "$out/pool" export || die "the pre-merge ranked queue failed"
+if [ ! -s "$out/pool/export/for_s2.jsonl" ]; then
+  echo "  0 candidates is a valid no-finding result; the merge writes an empty manifest"
+fi
+say "8b. whole-pool duplicate scan and confirmation"
+python3 "$S1/bin/merge_candidates.py" \
+  --candidates "$out/pool/export/for_s2.jsonl" --out "$out/merge" --label "$label" \
+  || die "the whole-pool merge failed"
+python3 "$S1/bin/pool.py" --pool "$out/pool" export --merge "$out/merge/manifest.json" \
+  || die "the merged ranked queue failed"
 python3 "$S1/bin/verify.py" pool --pool "$out/pool" "$BDIR" \
   || die "the queue has two rows with the same dedup_key"
 

@@ -18,9 +18,13 @@ the verdict of another.
     lab_sigs.py add <round> <image> <pair> <classification file>   # adds one pair's baseline
     lab_sigs.py has <round> <image> <head line>          # 0 = the lab produces it too
 """
+import contextlib
+import fcntl
 import json
+import os
 import pathlib
 import sys
+import tempfile
 
 KEYS = ("reports", "target_reports", "in_scope_reports", "out_of_scope_reports",
         "background_reports")
@@ -36,11 +40,23 @@ def heads(d):
 
 
 def path(rd):
-    return pathlib.Path(rd) / "4_fuzz/lab_signatures.json"
+    root = pathlib.Path(rd).resolve()
+    if not (root / "round.json").is_file():
+        raise ValueError(f"{root} is not a round directory (round.json is missing)")
+    return root / "4_fuzz/lab_signatures.json"
 
 
-def load(rd):
+@contextlib.contextmanager
+def locked(rd, exclusive=True):
     p = path(rd)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with (p.parent / (p.name + ".lock")).open("a+") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield p
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _load(p):
     if not p.is_file():
         return {}
     try:
@@ -50,17 +66,37 @@ def load(rd):
     return {k: v for k, v in d.items() if not str(k).startswith("_")}
 
 
-def save(rd, d):
+def load(rd):
+    with locked(rd, exclusive=False) as p:
+        return _load(p)
+
+
+def _save(p, d):
     d = {k: v for k, v in d.items() if not str(k).startswith("_")}
     d["_why"] = ("**the signatures the lab produces**. These are head lines that fired in any pair's "
                  "baseline of the same image (its own included) - that report may not have been woken "
                  "by our traffic. It is told per image (`fixture_reset`): "
                  "a different image is a different lab. The S4 verdict, the confirming run and "
                  "the ledger all look at **this one file**.")
-    p = path(rd)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n",
-                 encoding="utf-8")
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=p.parent,
+                prefix=p.name + ".", suffix=".tmp", delete=False) as f:
+            tmp = pathlib.Path(f.name)
+            f.write(json.dumps(d, ensure_ascii=False, indent=1) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink()
+
+
+def save(rd, d):
+    with locked(rd) as p:
+        _save(p, d)
 
 
 def image_of(rd, pair):
@@ -104,26 +140,28 @@ def cmd_build(rd):
 
 
 def cmd_add(rd, img, pair, clsfile):
-    d = load(rd)
     try:
         c = json.loads(pathlib.Path(clsfile).read_text())
     except (OSError, ValueError):
         print("  could not read the classification file - nothing was added")
         return 1
     k = 0
-    for h in heads(c):
-        d.setdefault(img, {}).setdefault(h, [])
-        if pair not in d[img][h]:
-            d[img][h].append(pair)
-            k += 1
-    save(rd, d)
+    with locked(rd) as p:
+        d = _load(p)
+        for h in heads(c):
+            d.setdefault(img, {}).setdefault(h, [])
+            if pair not in d[img][h]:
+                d[img][h].append(pair)
+                k += 1
+        _save(p, d)
     print(f"  added the baseline of {pair} to the lab signatures (new places {k}, "
           f"image {img[:24]})")
     return 0
 
 
 def cmd_has(rd, img, head):
-    sigs = (load(rd).get(img) or {})
+    with locked(rd, exclusive=False) as p:
+        sigs = (_load(p).get(img) or {})
     return 0 if str(head)[:110] in sigs else 1
 
 

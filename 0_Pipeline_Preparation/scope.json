@@ -10,6 +10,9 @@
   "net/sunrpc/"
  ],
  "files": [],
+ "file_globs": [
+  "include/linux/sunrpc/*.h"
+ ],
  "_object_files": [
   "extraction and gcov need the .o names (the .c files in `files` are used with .o instead)."
  ],

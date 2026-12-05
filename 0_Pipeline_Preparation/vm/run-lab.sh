@@ -8,7 +8,7 @@ ACT="${1:-status}"
 WHICH="${2:-all}"
 
 mapfile -t KS < <("$P/work/venv/bin/python" - "$P/lab.json" "$WHICH" "$ACT" <<'PY'
-import json, sys
+import json, os, sys
 d = json.load(open(sys.argv[1]))["kernels"]
 want, act = sys.argv[2], sys.argv[3]
 names = list(d) if want == "all" else [want]
@@ -28,6 +28,9 @@ for i, n in enumerate(sorted(d)):
     on = 1 if k.get("enabled", True) else 0
     ws = k.get("workers") or [k]
     for wi, w in enumerate(ws):
+        only = os.environ.get("LAB_WORKER_ONLY")
+        if only not in (None, "") and wi != int(only):
+            continue
         print("%s %s %s %s %s %s %s %s %s %s %s" % (
             n, w.get("tag", n), w["srv_ssh"], w["cli_ssh"], w["link"],
             k["srv_mem_mb"], w["srv_mac"], w["cli_mac"],
@@ -53,6 +56,17 @@ overlay_new() {
   rm -f "$ov"
   qemu-img create -q -f qcow2 -b "$fz" -F qcow2 "$ov" 20G \
     || { echo "  !! could not make the overlay: $ov" >&2; return 1; }
+}
+
+ensure_worker_image() {
+  local role="$1" tag="$2" kernel="$3"
+  [ "$tag" = "$kernel" ] && return 0
+  [ ! -f "$V/$role-$tag.frozen.qcow2" ] || return 0
+  [ ! -f "$V/$role-$tag.qcow2" ] || return 0
+  local base="$V/$role-$kernel.frozen.qcow2"
+  [ -f "$base" ] || return 0
+  echo "  making the $tag worker image as a child of $(basename "$base")"
+  qemu-img create -q -f qcow2 -b "$base" -F qcow2 "$V/$role-$tag.frozen.qcow2"
 }
 
 console_keep() {
@@ -152,6 +166,8 @@ up)
       echo "$K/$TAG: already up - bring it down first"; continue
     fi
     echo "bringing up: $K worker $WRK ($TAG)  (server ssh $SSH_S / client ssh $SSH_C / link $LINK / server memory ${MEM_S}MB)"
+    ensure_worker_image srv "$TAG" "$K" || continue
+    ensure_worker_image cli "$TAG" "$K" || continue
     overlay_new srv "$TAG" || continue
     overlay_new cli "$TAG" || continue
     if [ -f "$V/srv-$TAG.frozen.qcow2" ]; then

@@ -6,10 +6,15 @@ Make hypothesis generation look more broadly. Missing a plausible hypothesis is 
 failure. Do not narrow the template toward only the hypotheses that happened to succeed in
 the last round. Preserve useful variety across memory, lifetime, and concurrency defects.
 
-You receive only four inputs: the round's hypothesis conclusions, a compact summary of its
-S0 gaps, the exact slots and focus fragments used by that round, and the prior edit history.
-Treat rows marked `pipeline_cause: true` as pipeline failures, not template failures. They
-must not justify changing the hypothesis template by themselves.
+You receive paths to the round's complete hypothesis conclusions and S0 gaps, a short
+outcome/index guide, the exact slots and focus fragments used by that round, and the prior
+edit history. Treat rows marked `pipeline_cause: true` as pipeline failures, not template
+failures. They must not justify changing the hypothesis template by themselves.
+
+The prompt names exactly one `runs/round-N` directory. Read only inside that directory.
+Before editing, open its complete `meta/conclusions.jsonl` and `meta/s0_blanks.jsonl`;
+the prompt's counts and hypothesis index are navigation aids, not evidence. Open other
+round artifacts named by the prompt only when a conclusion needs more detail.
 
 ## Output
 
@@ -44,9 +49,8 @@ Use `revise` on one identified part or fragment, not as a way to replace the who
 
 ## Evidence and limits
 
-Every evidence ID must exist in the two tables from this round. The S0-gap input is a
-summary, so use only the visible full-table gap IDs; the machine checks them against the
-complete table on disk.
+Every evidence ID must exist in the two complete tables from this round. The machine checks
+them against those files on disk.
 
 - One edit's text: at most 1,200 characters.
 - One active global slot after assembly: at most 8,000 characters.
