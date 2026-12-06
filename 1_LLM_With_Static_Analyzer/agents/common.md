@@ -67,7 +67,7 @@ this detail to build one exact request without inventing a trigger.
                   "quote": "\tif (len > obj->len)"}],
     "assumptions": ["the object remains live until the request finishes"],
     "non_remote_premises": [],
-    "out_of_class": false, "confidence": "medium", "confirms_lead": true
+    "out_of_class": false, "confirms_lead": true
   }],
   "refuted": [{"of": "lead", "hypothesis": "...", "reason": "...",
                "evidence": [{"file": "...", "line": 0, "quote": "..."}]}]
@@ -126,8 +126,7 @@ the cited code supports.
 
 `confirms_lead` is true when the card bears out the input lead and false when the lead only
 guided you to a different finding. `refuted[].of` is `lead` for the input lead and `own`
-for a sub-hypothesis you raised. `confidence` is your evidence judgement; ranking is done
-by the machine.
+for a sub-hypothesis you raised. The machine orders candidates from their S0 facts.
 
 Before emitting JSON, check every quote, the trigger-point function and line, every function
 in the call path, every path-gate condition and rejection line, each gate's real request

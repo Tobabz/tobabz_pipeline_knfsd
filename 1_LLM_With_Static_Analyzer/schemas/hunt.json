@@ -15,7 +15,7 @@
         "required": [
           "location", "trigger_point", "entry", "path_gates", "preconditions", "request_sketch",
           "condition_values", "concurrency", "expected_observation", "evidence",
-          "assumptions", "non_remote_premises", "out_of_class", "confidence", "confirms_lead"
+          "assumptions", "non_remote_premises", "out_of_class", "confirms_lead"
         ],
         "properties": {
           "location": {
@@ -133,7 +133,6 @@
             ]}
           },
           "out_of_class": {"type": "boolean"},
-          "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
           "confirms_lead": {"type": "boolean"}
         }
       }

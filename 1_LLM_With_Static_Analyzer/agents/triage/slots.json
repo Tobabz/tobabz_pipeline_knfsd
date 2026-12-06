@@ -6,7 +6,7 @@
   },
   "example": {
     "id": "example.v0",
-    "text": "```jsonc\n{\n  \"file\": \"<the file you scanned>\",\n  \"scanned\": [1, 1200],\n  \"bundles\": [{\n    \"hypothesis\": \"a length decoded from the request looks like it is never compared against the target buffer size\",\n    \"suspect_class\": [\"memory\"],\n    \"anchor\": {\"file\": \"<file>\", \"line\": 0},\n    \"ranges\": [\n      {\"file\": \"<file>\", \"line\": [0, 0], \"why\": \"decodes the length\"},\n      {\"file\": \"<other file>\", \"line\": [0, 0], \"why\": \"copies using that length\"}\n    ],\n    \"also_need\": [\"struct <args_struct>\", \"<the allocator it uses>\"],\n    \"confidence\": \"low\"\n  }]\n}\n```"
+    "text": "```jsonc\n{\n  \"file\": \"<the file you scanned>\",\n  \"scanned\": [1, 1200],\n  \"bundles\": [{\n    \"hypothesis\": \"a length decoded from the request looks like it is never compared against the target buffer size\",\n    \"suspect_class\": [\"memory\"],\n    \"anchor\": {\"file\": \"<file>\", \"line\": 0},\n    \"ranges\": [\n      {\"file\": \"<file>\", \"line\": [0, 0], \"why\": \"decodes the length\"},\n      {\"file\": \"<other file>\", \"line\": [0, 0], \"why\": \"copies using that length\"}\n    ],\n    \"also_need\": [\"struct <args_struct>\", \"<the allocator it uses>\"]\n  }]\n}\n```"
   },
   "pitfalls": {
     "id": "pitfalls.v0",

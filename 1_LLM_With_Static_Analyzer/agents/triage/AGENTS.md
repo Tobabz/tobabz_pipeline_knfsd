@@ -121,8 +121,8 @@ it directly with a read-only lookup tool. But pointing at it makes that stage fa
 
 ## What not to do
 
-Do not demand certainty of yourself — throwing a bundle at `confidence: low` beats not
-throwing it. Do not try to pin down the defect: write "the length looks unchecked", not
+Do not demand certainty of yourself — an uncertain but supported bundle beats not throwing
+it. Do not try to pin down the defect: write "the length looks unchecked", not
 "an out-of-bounds access happens at line <line>". Pinning it down is the next stage's job. Do not invent
 citations — the line number in `anchor` must be a line you actually read. Do not emit a
 whole file as a bundle.

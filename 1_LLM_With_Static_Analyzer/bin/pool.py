@@ -47,6 +47,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cite
 import candidate_card
+import priority
 import provenance
 
 CAND_RE = re.compile(r"^(?:[A-Za-z0-9]+-)?c\d+\.json$")
@@ -183,10 +184,7 @@ def weak_key(rec):
     return (u.get("file") or loc.get("file"), fn, h.get("class"))
 
 
-def s0_location_score(fact):
-    if fact.get("bypass"):
-        return 3
-    return {"G0": 2, "G1": 1}.get(fact.get("gate"), 0)
+s0_location_score = priority.s0_location_score
 
 
 FAR_LINES = 50
@@ -232,26 +230,18 @@ def _weak_why(a, b):
 
 
 def rank(rec):
-    f = rec.get("fact") or {}
-    s = 0
-    if f.get("bypass"):
-        s += 100
-    if f.get("gate") == "G0":
-        s += 50
-    elif f.get("gate") == "G1":
-        s += 10
-    if f.get("e3") == "confirmed":
-        s += 20
-    if f.get("reach") in ("direct", "table"):
-        s += 10
-    if f.get("via_generic"):
-        s -= 5
-    if f.get("unpriv_ok"):
-        s += 5
-    s += {"high": 6, "medium": 3, "low": 1}.get(
-        (rec.get("hypothesis") or {}).get("confidence"), 0
-    )
-    return s
+    return priority.rank_candidates([rec])[0]["total"]
+
+
+def ordered_records(records):
+    records = list(records)
+    by_id = {rec["cand_id"]: rec for rec in records}
+    out = []
+    for row in priority.rank_candidates(records):
+        rec = dict(by_id[row["cand_id"]])
+        rec["rank"] = row["total"]
+        out.append(rec)
+    return out
 
 
 def check_cite(fi):
@@ -1009,7 +999,6 @@ def cmd_ingest(args):
                         "missing_check": fi.get("missing_check"),
                         "target_value": fi.get("target_value"),
                         "impact": fi.get("impact"),
-                        "confidence": fi.get("confidence"),
                         "confirms_lead": fi.get("confirms_lead"),
                     },
                     "card": fi,
@@ -1288,6 +1277,8 @@ def cmd_fold(args):
     for v in sorted(pool.read("verdicts.jsonl"), key=lambda x: x["at"]):
         vs[v["cand_id"]][v["kind"]] = v
     recs = {r["cand_id"]: r for r in pool.records()}
+    ranked = priority.rank_candidates(recs.values())
+    rank_by = {row["cand_id"]: row for row in ranked}
 
     _mf = machine_failed_set(pool.read("verdicts.jsonl"))
     _sight = collections.Counter(r.get("cand_id")
@@ -1324,7 +1315,7 @@ def cmd_fold(args):
             {
                 "cand_id": cid,
                 "state": state,
-                "rank": rec["rank"],
+                "rank": rank_by[cid]["total"],
                 "merged_into": None if rep[cid] == cid else rep[cid],
                 "merged_from": [],
                 "dedup_key": rec["dedup_key"],
@@ -1343,7 +1334,7 @@ def cmd_fold(args):
                 "verdicts": {k: v["result"] for k, v in j.items()},
             }
         )
-    out.sort(key=lambda x: (-x["rank"], x["cand_id"]))
+    out.sort(key=lambda x: rank_by[x["cand_id"]]["position"])
     pool._p("candidates.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out)
     )
@@ -1440,8 +1431,6 @@ def cmd_export(args):
               f"(their state is unchanged - {sorted({c['state'] for c in add})})"
               + (f" · {len(miss)} could not be put in for want of a record: {miss[:6]}"
                  if miss else ""))
-    ready.sort(key=lambda x: -x["rank"])
-
     def oracle_kinds(cid):
         return {(o.get("kind") or "") for o in (recs[cid].get("oracle") or [])}
 
@@ -1492,6 +1481,8 @@ def cmd_export(args):
         print(f" left {len(_out)} out-of-scope candidates out of the export "
               f"(for example: {[r.get('cand_id') for r in _out[:5]]})")
 
+    q = ordered_records(q)
+
     dead = ("rejected", "duplicate", "unchecked")
     for c in cands.values():
         st = c["state"]
@@ -1519,7 +1510,7 @@ def cmd_export(args):
             "state": st,
         }
         unver.append(r)
-    unver.sort(key=lambda r: -r["rank"])
+    unver = ordered_records(unver)
 
     merge_path = getattr(args, "merge", None)
     if merge_path:
@@ -1555,7 +1546,7 @@ def cmd_export(args):
                 "manifest": str(pathlib.Path(merge_path)),
             }
             merged.append(source)
-        q = merged
+        q = ordered_records(merged)
 
     pool._p("export/for_s2.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in q)
@@ -1573,7 +1564,7 @@ def cmd_export(args):
     for r in q[:6]:
         h = r["hypothesis"]
         print(
-            f"    rank={r['rank']:4d}  {r['cand_id']}  {h['class']:12s} "
+            f"    rank={rank(r):4d}  {r['cand_id']}  {h['class']:12s} "
             f"gate={r['fact'].get('gate')} {h['location'].get('file')}:{h['location'].get('line')}"
         )
     return 0

@@ -336,7 +336,6 @@ def prompt(rec, T, R):
         A(f"concurrency: {json.dumps(card.get('concurrency'), ensure_ascii=False)}")
         A(f"assumptions: {json.dumps(card.get('assumptions'), ensure_ascii=False)}")
         A(f"preconditions with setup/check: {json.dumps(card.get('preconditions'), ensure_ascii=False)}")
-    A(f"rank: {rec.get('rank')}")
     _f = rec.get("fact") or {}
     A(f"gate: {_f.get('gate')}  ({_f.get('gate_src')})"
       + (f"  bypass: {_f['bypass']}" if _f.get("bypass") else ""))

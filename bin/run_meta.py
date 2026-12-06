@@ -33,7 +33,7 @@ FOCUS_TOTAL_MAX = 12000
 FOCUS_GAP_MIN = 3
 PROMPT_CHAR_MAX = 524288
 VERSION_RE = re.compile(r"^v([0-9]+)$")
-LOCKED_SKELETON_BASELINE = "sha256:f55da6664ae75bf5"
+LOCKED_SKELETON_BASELINE = "sha256:6a00fd156e762944"
 _STAGE2_LOCKED_EXTENSION = (
     "Downstream candidate cards now measure each request-controlled path gate. Include the entry,\n"
     "validation, state, and rejection functions needed to identify those gates in the bundle;\n"

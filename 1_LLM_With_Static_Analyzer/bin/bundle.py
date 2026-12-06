@@ -695,7 +695,6 @@ def cmd_build(idx, args):
                 "hypothesis": b.get("hypothesis", ""),
                 "suspect_class": b.get("suspect_class") or [],
                 "anchor": b.get("anchor"),
-                "confidence": b.get("confidence"),
                 "ranges": [
                     {"file": r, "line": [a, bb], "why": why} for r, a, bb, why in rngs4
                 ],
@@ -753,7 +752,7 @@ def cmd_build(idx, args):
 
 def cmd_stats(idx, args):
     tdir = pathlib.Path(args.triage)
-    per, cls, conf, nr = [], collections.Counter(), collections.Counter(), []
+    per, cls, nr = [], collections.Counter(), []
     for f in outputs(tdir):
         try:
             d = json.loads(f.read_text())
@@ -764,7 +763,6 @@ def cmd_stats(idx, args):
         for b in bs:
             for c in b.get("suspect_class") or ["(none)"]:
                 cls[c] += 1
-            conf[b.get("confidence", "(none)")] += 1
             nr.append(len(b.get("ranges") or []))
     if not per:
         print("there is no triage output")
@@ -775,7 +773,6 @@ def cmd_stats(idx, args):
     print(f"  bundles per file  median {cc[len(cc)//2]}  min {cc[0]}  max {cc[-1]}")
     print(f"  ranges per bundle  mean {sum(nr)/len(nr):.1f}")
     print(f"  suspect class  {dict(cls.most_common())}")
-    print(f"  confidence     {dict(conf.most_common())}")
     print(f"  **xhigh calls = {n} bundles x 3 agents = {n*3}**")
     for rel, c in sorted(per, key=lambda x: -x[1])[:8]:
         print(f"    {c:3d}  {rel}")

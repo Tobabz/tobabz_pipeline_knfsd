@@ -28,8 +28,7 @@
           "suspect_class",
           "anchor",
           "ranges",
-          "also_need",
-          "confidence"
+          "also_need"
         ],
         "properties": {
           "hypothesis": {
@@ -96,14 +95,6 @@
             "items": {
               "type": "string"
             }
-          },
-          "confidence": {
-            "type": "string",
-            "enum": [
-              "low",
-              "medium",
-              "high"
-            ]
           }
         }
       }

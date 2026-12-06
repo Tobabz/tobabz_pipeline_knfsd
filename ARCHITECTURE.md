@@ -249,10 +249,13 @@ filter leaves such a candidate out of the queue, and S3's own guard skips it
 - which is also where the relocation path below starts.
 
 `fold` writes `candidates.jsonl` (idempotent), `export` writes the ranked
-queue `export/for_s2.jsonl`. The machine score is `s0_location + changed_7_4`:
+queue `export/for_s2.jsonl`. Bundle execution and this S2 queue use the same
+machine score, `s0_location + changed_7_4`:
 a bypass outranks G0, which outranks G1, and code changed since 7.3.1 adds one.
 Ties prefer `e3_confirmed` and then source location; defect classes are selected
 round-robin so one class cannot push every other class behind it.
+S2, S3, and S4 still execute in candidate-number order; the order in
+`for_s2.jsonl` is descriptive and is not their execution order.
 `recheck_bundles.jsonl` lists bundles whose every candidate dropped out, so
 that bundle × lens can be read again.
 
