@@ -421,7 +421,7 @@ def check(T, R, harness, seed, warn_out=None):
                 bad += check_compound(T, R, h, s2, w, prog, proc)
                 continue
             try:
-                paths = T.arg_paths(prog, proc)
+                paths = T.arg_paths(prog, proc, s2.get("args") or {})
             except xdr.XdrError as e:
                 bad.append(f"{w}: {e}")
                 continue

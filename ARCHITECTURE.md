@@ -343,7 +343,9 @@ refute anything.
    replacement request field/value for S2, or supplies a machine-checked cited discard.
 
 **Outputs.** `3_test/reach/<cand>.json` (the transcript and the per-function
-counts), `3_test/gate/<cand>.jsonl` (one line per attempt, the decision last)
+counts), `3_test/gate/<cand>.jsonl` (one line per attempt, the decision last),
+`3_test/attempts/<cand>/<tag>/<attempt>/gcov.tar.gz` (that attempt's gcov
+snapshot, including measured transport-flake retries),
 and `3_test/gate/given_up.jsonl` (one shared file, a row per candidate that
 ran out of tries, with the kind of giving up). S4 reads the gate decision and
 the reach record together; `rederive.py` reads the `record_path_wrong` rows

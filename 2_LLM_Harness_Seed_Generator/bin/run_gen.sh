@@ -3,7 +3,7 @@ set -uo pipefail
 S2="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_BIN="$(cd "$S2/../bin" && pwd)"
 MODEL="${MODEL:?MODEL is missing - give the codex model to use}"
-EFFORT="${EFFORT:-medium}"
+EFFORT="${EFFORT:-xhigh}"
 CYBER="${CYBER:-}"
 PAR="${PAR:-4}"
 TRIES="${TRIES:-3}"

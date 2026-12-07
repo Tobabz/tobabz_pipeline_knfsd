@@ -587,6 +587,26 @@
    "new_attributes.mtime": "fixed",
    "guard": "fixed"
   },
+  "nfs3:NFSPROC3_CREATE": {
+   "where.dir.data": "handle_dir",
+   "where.name": "value",
+   "how.mode": "value",
+   "how.obj_attributes.mode.set_it": "fixed",
+   "how.obj_attributes.mode.mode": "fixed",
+   "how.obj_attributes.uid.set_it": "fixed",
+   "how.obj_attributes.uid.uid": "fixed",
+   "how.obj_attributes.gid.set_it": "fixed",
+   "how.obj_attributes.gid.gid": "fixed",
+   "how.obj_attributes.size.set_it": "fixed",
+   "how.obj_attributes.size.size": "fixed",
+   "how.obj_attributes.atime.set_it": "fixed",
+   "how.obj_attributes.atime.atime.seconds": "fixed",
+   "how.obj_attributes.atime.atime.nseconds": "fixed",
+   "how.obj_attributes.mtime.set_it": "fixed",
+   "how.obj_attributes.mtime.mtime.seconds": "fixed",
+   "how.obj_attributes.mtime.mtime.nseconds": "fixed",
+   "how.verf": "value"
+  },
   "nfs4.0:NFSPROC4_NULL": {},
   "nfs4.1:NFSPROC4_NULL": {},
   "nfs4.2:NFSPROC4_NULL": {},
@@ -611,6 +631,9 @@
   },
   "mount3:MOUNTPROC3_NULL": {},
   "mount3:MOUNTPROC3_MNT": {
+   "": "value"
+  },
+  "mount:MOUNTPROC3_MNT": {
    "": "value"
   },
   "mount3:MOUNTPROC3_DUMP": {},
@@ -695,7 +718,6 @@
  },
  "blocked": {
   "procs": {
-   "nfs3:NFSPROC3_CREATE": "the union field ['how'] - its default arm is **not** void (UNCHECKED/GUARDED->sattr3 · EXCLUSIVE->createverf3). The encoder as it stands can only write 'the union is not used' (discriminator 0 and nothing behind), so CREATE cannot be sent. It is unlocked once the expansion that carries a value in an arm comes in. MKDIR and MKNOD resolved because their default arm is void",
    "nfs3:NFSPROC3_MKDIR": "the union fields ['attributes.atime', 'attributes.gid', 'attributes.mode', 'attributes.mtime', 'attributes.size', 'attributes.uid']",
    "nfs3:NFSPROC3_MKNOD": "the union field ['what']",
    "nfs4:OP_LOCK": "the union field ['locker']",

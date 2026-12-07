@@ -182,7 +182,7 @@ judge_attempt() {
   cp "$p" "$od/in/$cid.md"
   local first_ok=1
   ( cd "$S2" && AGENTS_MD="$S3/agents/judge/AGENTS.md" \
-      SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=high PAR=1 PREFLIGHT=0 \
+      SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=xhigh PAR=1 PREFLIGHT=0 \
       bash bin/run_gen.sh "$od/in" "$od" ) || first_ok=0
   if [ "$first_ok" != 1 ] || [ ! -s "$ans" ] || \
      ! python3 "$S3/bin/s3_judge.py" validate "$cid" --for-s2 "$FOR_S2" \
@@ -205,7 +205,7 @@ PYDEC
     cp "$rp" "$rd/in/$cid.md"
     local second_ok=1
     ( cd "$S2" && AGENTS_MD="$S3/agents/judge/AGENTS.md" \
-        SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=high PAR=1 PREFLIGHT=0 \
+        SCHEMA="$S3/schemas/judge.json" STAGE=s3_judge EFFORT=xhigh PAR=1 PREFLIGHT=0 \
         bash bin/run_gen.sh "$rd/in" "$rd" ) || second_ok=0
     if [ "$second_ok" = 1 ] && [ -s "$ans2" ] && python3 "$S3/bin/s3_judge.py" validate "$cid" \
         --for-s2 "$FOR_S2" --gen "$GEN" --out "$OUT" \
@@ -229,7 +229,7 @@ PYDEC
 
 regen() {
   local n="$1" rtag="$2" decision="${3:-}" corr="${4:-0}" correction="${5:-}" P d EF
-  EF="${EFFORT:-medium}"
+  EF="${EFFORT:-xhigh}"
   if [ "$n" -ge "$MAX" ]; then
     EF=xhigh
     echo " ^ the last feedback - raising the effort to xhigh"
@@ -409,6 +409,7 @@ while [ "$n" -le "$MAX" ]; do
         mkdir -p "$F"
         cp "$R" "$F/reach.json" 2>/dev/null || true
         cp "$OUT/run/$cid.json" "$F/run.json" 2>/dev/null || true
+        cp "$OUT/gcov/$cid.tar.gz" "$F/gcov.tar.gz" 2>/dev/null || true
         record "$n" "transport_flake" "$fw"
         echo "  (retry) a transient transport or address failure - measuring again without spending try $n ($flake/$FLAKE_MAX)"
         echo "     $fw"
@@ -419,6 +420,7 @@ while [ "$n" -le "$MAX" ]; do
     A="$OUT/attempts/$cid/$GATETAG/$n"
     mkdir -p "$A"
     for src_dst in "$R:reach.json" "$OUT/run/$cid.json:run.json" \
+                   "$OUT/gcov/$cid.tar.gz:gcov.tar.gz" \
                    "$GEN/out/gen/$cid.json:gen.json" \
                    "$GEN/harness/$cid.json:harness.json" \
                    "$GEN/seeds/$cid/0001.json:seed.json"; do

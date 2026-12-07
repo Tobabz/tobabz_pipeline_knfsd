@@ -17,6 +17,7 @@ PROG_ALIAS = {
     "nlm3": ("NLM_PROG", 3),
     "nlm4": ("NLM4_PROG", 4),
     "nfs3": ("NFS_PROGRAM", 3),
+    "nfsacl": ("NFS_ACL_PROGRAM", 3),
     "nfsacl3": ("NFS_ACL_PROGRAM", 3),
     "nfs4": ("NFS4_PROGRAM", 4),
     "nfs4.0": ("NFS4_PROGRAM", 4),
@@ -375,8 +376,11 @@ class Tables:
                 return arm.get("name"), arm.get("type")
         raise XdrError(f"nfs_argop4 has no {op!r} arm")
 
-    def arg_paths(self, prog_name, proc_name):
+    def arg_paths(self, prog_name, proc_name, flat=None):
         _p, _v, _n, arg, _r = self.proc(prog_name, proc_name)
+        if arg == "CREATE3args":
+            sel = (lambda path: flat.get(path)) if flat is not None else None
+            return {s["path"]: s for s in self.op_leaves(arg, sel=sel)}
         return {s["path"]: s for s in self.leaves(arg)}
 
     def build_args(self, prog_name, proc_name, flat):

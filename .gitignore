@@ -3,6 +3,7 @@ __pycache__/
 *.log
 
 runs/
+archive/
 
 0_Pipeline_Preparation/work/
 work/

@@ -95,6 +95,31 @@ def nfs4_minor(prog):
     return 0
 
 
+def trigger_key(T, key):
+    prog, proc = key.split(":", 1)
+    raw = re.sub(r"\s*\([^)]*\)\s*$", "", prog.strip()).lower()
+    if raw in ("nfsacl", "nfsacl3"):
+        prog = "nfsacl3"
+    elif raw == "nfs":
+        prog = "nfs3"
+    else:
+        prog = raw
+    if prog.startswith("nfs4"):
+        op = proc if proc.startswith("OP_") else "OP_" + proc
+        if op in T.ops:
+            return f"{prog}:{op}"
+    return f"{prog}:{proc}"
+
+
+def trigger_keys(T, key):
+    key = trigger_key(T, key)
+    prog = key.split(":", 1)[0]
+    hint = S.proc_hint(key)
+    if hint["ops"]:
+        return [f"{prog}:{op}" for op in hint["ops"]]
+    return [key]
+
+
 def compound_why(T, R, prog, op):
     meta = T.ops.get(op) or {}
     if not meta:
@@ -135,6 +160,7 @@ def contend_used(T, R):
 
 
 def classify(T, R, key):
+    key = trigger_key(T, key)
     prog = key.split(":", 1)[0]
     if prog in CB_ALIAS:
         key = f"{CB_ALIAS[prog]}:{key.split(':', 1)[1]}"
@@ -144,6 +170,8 @@ def classify(T, R, key):
     if prog not in xdr.PROG_ALIAS:
         if prog in ("", "None", "none", "?"):
             return "prog_not_named"
+        if prog in ("tcp", "transport"):
+            return None
         return "no_program_alias"
     try:
         c = S.canon(T, key)
@@ -174,6 +202,7 @@ def classify(T, R, key):
 
 
 def is_compound_op(T, key):
+    key = trigger_key(T, key)
     prog, proc = key.split(":", 1)
     return prog.startswith("nfs4") and (T.ops.get(proc) is not None)
 
@@ -255,7 +284,8 @@ def premise_steps(T, R, keys):
 
 def op_table(T, R, keys):
     out = []
-    for key in sorted(keys):
+    expanded = {item for key in keys for item in trigger_keys(T, key)}
+    for key in sorted(expanded):
         _prog, op = key.split(":", 1)
         meta = T.ops.get(op) or {}
         roles = (R.get("ops") or {}).get(op) or {}
@@ -315,7 +345,8 @@ def prompt(rec, T, R):
     h = rec["hypothesis"]
     card = rec.get("card") or {}
     trig = [s for s in (h.get("trigger") or []) if s.get("how") == "rpc"]
-    used = {f"{s.get('prog')}:{s.get('proc')}" for s in trig}
+    used = {item for s in trig
+            for item in trigger_keys(T, f"{s.get('prog')}:{s.get('proc')}")}
     available = sorted((R.get("teardown_ok") or {}).get("procs") or [])
     L = []
     A = L.append
@@ -1007,8 +1038,8 @@ def main(argv):
                 "oracle": r.get("oracle"),
             })
             continue
-        used = sorted({f"{s.get('prog')}:{s.get('proc')}"
-                       for s in (h.get("trigger") or []) if s.get("how") == "rpc"})
+        used = sorted({item for s in (h.get("trigger") or []) if s.get("how") == "rpc"
+                       for item in trigger_keys(T, f"{s.get('prog')}:{s.get('proc')}")})
         blocked = [(u, w) for u in used for w in [classify(T, R, u)] if w]
         if blocked and all(w == "op_unsupported_by_kernel" for _u, w in blocked):
             _hit = {"kind": "op_unsupported_by_kernel",
