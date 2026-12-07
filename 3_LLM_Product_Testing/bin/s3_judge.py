@@ -152,24 +152,57 @@ def fallback(a):
         json.dumps(result, ensure_ascii=False, indent=1) + "\n")
 
 
+def _semantic_value(value):
+    if isinstance(value, str):
+        text = value.strip()
+        low = text.lower()
+        if low in ("true", "false"):
+            return low == "true"
+        try:
+            return json.loads(text)
+        except ValueError:
+            return " ".join(text.split())
+    if isinstance(value, list):
+        return [_semantic_value(x) for x in value]
+    if isinstance(value, dict):
+        return {k: _semantic_value(v) for k, v in sorted(value.items())}
+    return value
+
+
+def _named_controller(field):
+    text = str(field or "").strip().lower()
+    return bool(text and text not in ("request field", "field", "value")
+                and not text.startswith("@harness.serialization"))
+
+
 def controller_check(a):
     decision, bundle = load(a.decision), load(a.bundle)
     answer = decision.get("answer") or {}
     retry = answer.get("retry") or {}
     harness = load(a.harness)
     build = load(a.build)
+    before = ((bundle.get("first_failed_gate") or {}).get("controlled_value") or {}).get("sent")
+    same_requested = (_named_controller(retry.get("field")) and
+                      _semantic_value(retry.get("value")) == _semantic_value(before))
+    generic = not _named_controller(retry.get("field"))
     out = {"changed": False, "kind": retry.get("kind"),
            "gate": retry.get("gate"), "field": retry.get("field")}
     if not harness:
-        out.update(reason=str(build.get("why") or "the regenerated harness was statically rejected"),
-                   static_rejection=True)
-        rc = 10
+        if retry.get("kind") == "gate" and (same_requested or generic):
+            out.update(changed=True, general_regeneration=True,
+                       static_rejection=True,
+                       reason=("the judge kept the controller value; the static refusal "
+                               "is ordinary regeneration feedback"))
+            rc = 0
+        else:
+            out.update(reason=str(build.get("why") or "the regenerated harness was statically rejected"),
+                       static_rejection=True)
+            rc = 10
     elif retry.get("kind") != "gate":
         out.update(changed=True, reason="the pre-send harness failure was repaired")
         rc = 0
     else:
         gate = retry.get("gate")
-        before = ((bundle.get("first_failed_gate") or {}).get("controlled_value") or {}).get("sent")
         binding = next((x for x in harness.get("path_gate_bindings") or []
                         if x.get("gate") == gate), {})
         after = binding.get("value")
@@ -178,7 +211,12 @@ def controller_check(a):
             out.update(reason=str(binding.get("missing") or "controller is outside the harness language"),
                        harness_language_missing=True)
             rc = 11
-        elif before == after:
+        elif same_requested or generic:
+            out.update(changed=True, general_regeneration=True,
+                       reason=("the judge deliberately kept the controller value and "
+                               "asked for another request change"))
+            rc = 0
+        elif _semantic_value(before) == _semantic_value(after):
             out["reason"] = f"the named controller field {retry.get('field')} did not change"
             rc = 10
         else:

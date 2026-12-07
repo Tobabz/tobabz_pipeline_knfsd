@@ -13,6 +13,13 @@ def missing(record):
     card = record.get("card") or {}
     out = []
     for step in card.get("request_sketch") or []:
+        prog = "".join(c for c in str(step.get("program") or "").lower() if c.isalnum())
+        proc = str(step.get("procedure") or "").upper().split(" (", 1)[0]
+        if prog in ("nfscb", "nfs4cb") or proc.startswith("CB_"):
+            out.append({"step": step.get("step"),
+                        "feature": "server-to-client callback",
+                        "detail": f"{step.get('program')}:{step.get('procedure')}",
+                        "why": "the lab callback_listener capability is false"})
         fields = step.get("fields") or []
         values = " ".join(str(x.get("value") or "") for x in fields).upper()
         names = " ".join(str(x.get("field") or "") for x in fields).lower()

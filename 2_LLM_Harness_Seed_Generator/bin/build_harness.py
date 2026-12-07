@@ -199,9 +199,13 @@ def _header_language_missing(field):
     return ""
 
 
+def normalize_proc_label(value):
+    return re.sub(r"\s*\([0-9]+\)\s*$", "", str(value or "").strip())
+
+
 def _proc_matches(want, got):
-    want = str(want or "").strip().upper()
-    got = str(got or "").strip().upper()
+    want = normalize_proc_label(want).upper()
+    got = normalize_proc_label(got).upper()
     return want == got or got.endswith("_" + want) or want.endswith("_" + got)
 
 
@@ -247,6 +251,20 @@ def _runner_gate_value(T, R, step, field, controller):
     ctl = _norm_gate_field(controller).replace(" ", ".")
     if ctl in ("auth_sys.uid", "auth_unix.uid", "rpc.auth_sys.uid"):
         return LAB.get("uid"), "@runner.auth_sys.uid", "AUTH_SYS uid"
+    mapped = _norm_gate_field(field).replace(" ", ".")
+    action = str(step.get("action") or "").lower()
+    if ctl in ("rpc.security", "rpc.auth", "auth"):
+        auth = str(step.get("auth") or "").upper()
+        return (auth or "AUTH_SYS"), "@runner.auth", "default RPC auth"
+    if ctl == "gss.version" or ctl.endswith(".gc_v") or mapped == \
+            "gss.version" or mapped.endswith(".gc_v"):
+        return 1, "@runner.gss.version", "RPCSEC_GSS version"
+    if ctl in ("transport.connection", "connection"):
+        if action in ("open", "close", "reset", "reconnect"):
+            return action, "@step.action", "transport action"
+    if ctl in ("rpc.record", "record.marking") or mapped in (
+            "rpc.record", "record.marking"):
+        return "RPC record marking", "@runner.record_marking", "record marking"
     if T is None or R is None:
         return None
     try:
@@ -374,8 +392,6 @@ def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
                 raise S.Bad(f"path_gates[{no}] S1 sketch does not require RPC {got}")
         elif controller in ("rpc.rpcvers", "rpc.version"):
             got, wire_field, status = "RPCV2", "@runner.rpc_version", "runner-filled"
-            if not _sketch_mentions(got, sf.get("value")):
-                raise S.Bad(f"path_gates[{no}] S1 sketch does not require RPC version 2")
         elif controller in ("rpc.program", "program") or mapped in ("prog", "rpc.program"):
             got, wire_field, status = generated_steps[i].get("prog"), "@step.prog", "step-field"
             if not got or not card_program_matches(sketch[step_no].get("program"),
@@ -438,6 +454,22 @@ def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
                 T, R, generated_steps[i], wire_field, controller)) is not None:
             got, wire_field, role = runner_owned
             status = "runner-filled"
+            declared_value = str(sf.get("value") or "").lower()
+            actual_value = str(got).lower()
+            mismatch = False
+            if actual_value == "auth_sys":
+                mismatch = any(x in declared_value for x in
+                               ("auth_null", "rpc_auth_gss", "rpcsec_gss"))
+            elif actual_value == "1":
+                versions = re.findall(r"(?:version|gc_v)\s*(?:=|is)?\s*([0-9]+)",
+                                      declared_value)
+                mismatch = bool(versions and any(x != "1" for x in versions))
+            elif actual_value == "open":
+                mismatch = any(x in declared_value for x in
+                               ("close", "reset", "disconnect"))
+            if mismatch:
+                raise S.Bad(f"path_gates[{no}] runner value {got!r} "
+                            "disagrees with the S1 sketch")
         elif wire_field.startswith("@harness."):
             raise S.Bad(f"steps[{i}] maps path gate {no} to unknown harness field {wire_field!r}")
         else:
@@ -539,6 +571,10 @@ def const_int(T, raw):
                     v = e["values"][nm]
                     break
         if v is None:
+            if nm.startswith("NFS4_SHARE_"):
+                v = T.constants.get(
+                    "OPEN4_SHARE_" + nm[len("NFS4_SHARE_"):])
+        if v is None:
             return None
         tot |= int(v)
         got = True
@@ -550,7 +586,17 @@ def coerce_spec(T, prog, proc, path, spec, raw):
     if isinstance(raw, str) and raw.startswith("$"):
         return raw
     if k == "enum":
-        return raw
+        domain = spec.get("domain") or {}
+        if raw in domain or raw in domain.values():
+            return raw
+        text = str(raw).strip().upper()
+        candidates = [name for name in domain
+                      if name == text or name.endswith("_" + text)
+                      or text.endswith("_" + name)
+                      or name == text + "4" or text == "NFS4_" + name]
+        if len(candidates) == 1:
+            return candidates[0]
+        raise S.Bad(f"{prog} {proc} {path}: {raw!r} is not one of {sorted(domain)}")
     if k == "builtin":
         if spec.get("type") == "bool":
             v = str(raw).strip().lower()
@@ -569,14 +615,63 @@ def coerce_spec(T, prog, proc, path, spec, raw):
     if k == "string":
         return str(raw)
     if k == "union":
-        if (spec.get("default") or {}).get("kind") != "void":
-            raise S.Bad(f"{prog} {proc} {path}: a union field with no default arm "
-                        f"- it cannot be written")
-        if str(raw).strip().lower() not in ("unset", "false", "0", "no", "none",
-                                            "dont_change", ""):
-            raise S.Bad(f"{prog} {proc} {path}: a union field takes only 'unset' "
-                        f"({raw!r})")
-        return {spec["discriminant"]["name"]: 0}
+        if isinstance(raw, dict) and spec.get("discriminant", {}).get("name") in raw:
+            return raw
+        values = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        if not values or len(values) > 2:
+            raise S.Bad(
+                f"{prog} {proc} {path}: union needs a discriminant and at most one arm value")
+        disc_spec = dict(spec.get("discriminant") or {})
+        disc_type = disc_spec.get("type")
+        if disc_spec.get("kind") == "basic":
+            if disc_type == "bool":
+                disc_spec["kind"] = "builtin"
+            elif disc_type in T.enums:
+                disc_spec = {"kind": "enum",
+                             "domain": T.enums[disc_type].get("values") or {}}
+            else:
+                disc_spec["kind"] = "builtin"
+        disc_name = str((spec.get("discriminant") or {}).get("name") or
+                        "discriminant")
+        disc = coerce_spec(T, prog, proc, path + "." + disc_name,
+                           disc_spec, values[0])
+        disc_int = disc
+        if isinstance(disc, str):
+            disc_int = const_int(T, disc)
+            if disc_int is None:
+                disc_int = (disc_spec.get("domain") or {}).get(disc)
+        chosen = next((case for case in spec.get("cases") or []
+                       if disc in (case.get("values") or []) or
+                       disc_int in (case.get("values_int") or [])), None)
+        arm = (chosen or {}).get("arm") if chosen else spec.get("default")
+        if not arm:
+            raise S.Bad(
+                f"{prog} {proc} {path}: union discriminant {values[0]!r} has no arm")
+        has_value = len(values) == 2
+        if arm.get("kind") == "void":
+            if has_value:
+                raise S.Bad(
+                    f"{prog} {proc} {path}: void union arm has an extra value")
+            return {disc_name: disc}
+        if not has_value:
+            raise S.Bad(
+                f"{prog} {proc} {path}: union arm {arm.get('name')!r} needs a value")
+        arm_spec = dict(arm)
+        if arm_spec.get("kind") == "basic":
+            arm_type = arm_spec.get("type")
+            if arm_type == "bool":
+                arm_spec["kind"] = "builtin"
+            elif arm_type in T.enums:
+                arm_spec = {"kind": "enum",
+                            "domain": T.enums[arm_type].get("values") or {}}
+            elif isinstance(values[1], (dict, list)):
+                return {disc_name: disc, arm.get("name"): values[1]}
+            else:
+                arm_spec["kind"] = "builtin"
+        arm_value = coerce_spec(
+            T, prog, proc, path + "." + str(arm.get("name") or "arm"),
+            arm_spec, values[1])
+        return {disc_name: disc, arm.get("name"): arm_value}
     if k in ("varopaque", "fixopaque"):
         v = str(raw)
         try:
@@ -633,6 +728,8 @@ def zero(spec):
         return sorted(spec["domain"], key=lambda x: spec["domain"][x])[0]
     if k in ("vararray", "fixarray"):
         return []
+    if k == "fixopaque":
+        return "00" * int(spec.get("size") or 0)
     if k == "union":
         return {spec["discriminant"]["name"]: 0}
     return ""
@@ -737,6 +834,9 @@ def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
                      f"arm or not a field of that op)")
     out = {q: coerce_spec(T, prog, "COMPOUND" if ops else proc, q, final[q], v)
            for q, v in flat.items()}
+    for key in list(out):
+        if key.endswith(("csa_sec_parms", "bca_sec_parms")):
+            out[key] = normalize_callback_security(out[key])
     out.update(head)
     clamp_session(out, ops, where, fixes)
     return out
@@ -752,10 +852,62 @@ CHAN_MIN = {"csa_fore_chan_attrs.ca_maxrequests": 8,
             "csa_back_chan_attrs.ca_maxoperations": 2}
 
 
+def _callback_flavor(value):
+    aliases = {
+        False: "AUTH_NONE", 0: "AUTH_NONE", "0": "AUTH_NONE",
+        "AUTH_NONE": "AUTH_NONE", "AUTH_NULL": "AUTH_NONE",
+        "RPC_AUTH_NULL": "AUTH_NONE",
+        True: "AUTH_SYS", 1: "AUTH_SYS", "1": "AUTH_SYS",
+        "AUTH_SYS": "AUTH_SYS", "AUTH_UNIX": "AUTH_SYS",
+        "RPC_AUTH_UNIX": "AUTH_SYS",
+        6: "RPCSEC_GSS", "6": "RPCSEC_GSS",
+        "RPCSEC_GSS": "RPCSEC_GSS", "RPC_AUTH_GSS": "RPCSEC_GSS",
+    }
+    return aliases.get(value, aliases.get(str(value).strip().upper()))
+
+
+def _callback_sec_parm(value, uid=0, gid=0):
+    if isinstance(value, dict):
+        row = dict(value)
+        flavor = _callback_flavor(row.get("cb_secflavor"))
+    else:
+        row, flavor = {}, _callback_flavor(value)
+    if flavor is None:
+        raise S.Bad(f"callback security flavor {value!r} is not AUTH_NONE, AUTH_SYS, or RPCSEC_GSS")
+    row["cb_secflavor"] = {"AUTH_NONE": 0, "AUTH_SYS": 1, "RPCSEC_GSS": 6}[flavor]
+    if flavor == "AUTH_SYS":
+        row.setdefault("cbsp_sys_cred", {"stamp": 0, "machinename": "",
+                                         "uid": uid, "gid": gid, "gids": []})
+    elif flavor == "RPCSEC_GSS":
+        row.setdefault("cbsp_gss_handles", {
+            "gcbp_service": "RPC_GSS_SVC_NONE",
+            "gcbp_handle_from_server": "",
+            "gcbp_handle_from_client": "",
+        })
+    return row
+
+
+def normalize_callback_security(value):
+    rows = value if isinstance(value, list) else [value]
+    if not rows or rows == [None] or rows == [""]:
+        rows = ["AUTH_NONE"]
+    if len(rows) >= 3 and _callback_flavor(
+            rows[0].get("cb_secflavor") if isinstance(rows[0], dict) else rows[0]) == "AUTH_SYS" \
+            and isinstance(rows[1], int) and isinstance(rows[2], int):
+        return [_callback_sec_parm(rows[0], rows[1], rows[2])]
+    return [_callback_sec_parm(row) for row in rows]
+
+
 def clamp_session(out, ops, where, fixes):
     for j, o in enumerate(ops or []):
         if (o or {}).get("op") != "OP_CREATE_SESSION":
             continue
+        key = f"ops[{j}].csa_sec_parms"
+        before = out.get(key)
+        after = normalize_callback_security(before)
+        if before != after:
+            out[key] = after
+            fixes.append(f"{where}: normalised CREATE_SESSION callback security into callback_sec_parms4 records")
         for sub, lo in CHAN_MIN.items():
             key = f"ops[{j}].{sub}"
             v = out.get(key)
@@ -848,6 +1000,72 @@ def check_overlap_binds(g):
             for op in ops:
                 for k in STATEID_PRODUCER.get(op, ()):
                     made.setdefault(k, i)
+
+
+SERVER_STATE_NEEDS = {
+    "OP_CREATE_SESSION": {"clientid"},
+    "OP_SETCLIENTID_CONFIRM": {"clientid"},
+    "OP_RENEW": {"clientid"},
+    "OP_DESTROY_CLIENTID": {"clientid"},
+    "OP_SEQUENCE": {"sessionid"},
+    "OP_DESTROY_SESSION": {"sessionid"},
+    "OP_CLOSE": {"open_stateid"},
+    "OP_OPEN_DOWNGRADE": {"open_stateid"},
+    "OP_READ": {"open_stateid"},
+    "OP_WRITE": {"open_stateid"},
+    "OP_SETATTR": {"open_stateid"},
+    "OP_COPY_NOTIFY": {"open_stateid"},
+    "OP_COPY": {"open_stateid"},
+    "OP_CLONE": {"open_stateid"},
+    "OP_LOCKU": {"lock_stateid"},
+    "OP_DELEGRETURN": {"deleg_stateid"},
+}
+
+ANONYMOUS_STATEID_OPS = {"OP_READ", "OP_WRITE", "OP_SETATTR",
+                         "OP_COPY", "OP_CLONE"}
+
+
+def check_server_state_order(R, harness):
+    have = set()
+    derived = []
+    producers = {
+        "OP_EXCHANGE_ID": {"clientid"},
+        "OP_SETCLIENTID": {"clientid"},
+        "OP_CREATE_SESSION": {"sessionid"},
+        "OP_OPEN": {"open_stateid", "deleg_stateid"},
+        "OP_LOCK": {"lock_stateid"},
+    }
+    for index, step in enumerate(harness.get("steps") or []):
+        made = set()
+        minor = (S.nfs4_minor(step.get("prog"))
+                 if str(step.get("prog") or "").startswith("nfs4") else 0)
+        for row in step.get("ops") or []:
+            op = str((row or {}).get("op") or "")
+            missing = sorted(SERVER_STATE_NEEDS.get(op, set()) - have)
+            if missing:
+                if (minor >= 1 and set(missing) <= made and
+                        set(missing) <= {"open_stateid", "lock_stateid",
+                                         "deleg_stateid"}):
+                    row["stateid_source"] = "current"
+                    derived.append({
+                        "at": f"steps[{index}]", "op": op,
+                        "value": "current stateid (seqid=1, other=0)",
+                        "from": "an earlier operation in the same NFSv4.1+ COMPOUND"})
+                elif (op in ANONYMOUS_STATEID_OPS and
+                      set(missing) == {"open_stateid"}):
+                    row["stateid_source"] = "anonymous"
+                    derived.append({
+                        "at": f"steps[{index}]", "op": op,
+                        "value": "anonymous stateid (all zero)",
+                        "from": "builder-filled special stateid accepted by nfs4_preprocess_stateid_op"})
+                else:
+                    raise S.Bad(
+                        f"steps[{index}]: {op} needs prior server state {missing}, "
+                        "but no earlier successful producer step supplies it")
+            if str((row or {}).get("expect") or "NFS4_OK") == "NFS4_OK":
+                made.update(producers.get(op, ()))
+        have.update(made)
+    return derived
 
 
 def wrap_race_block(g, why, fixes):
@@ -1054,11 +1272,8 @@ def callback_reply_action_matches(sketch, action, generated_program):
 
 def _server_callback_step(step):
     prog = re.sub(r"[^a-z0-9]", "", str(step.get("program") or "").lower())
-    proc = str(step.get("procedure") or "").upper()
-    request = str(step.get("request") or "").lower()
-    return (prog in ("nfscb", "nfs4cb") or proc.startswith("CB_")
-            or ("callback" in request and ("reply" in request or "server" in request))
-            or ("GRANTED_MSG" in proc and "callback" in request))
+    proc = normalize_proc_label(step.get("procedure")).upper()
+    return prog in ("nfscb", "nfs4cb") or proc.startswith("CB_")
 
 
 def callback_language_gap(sketch):
@@ -1190,7 +1405,7 @@ def session_steps(prog, as_, conn, cid, slot=None, reclaim=True):
                         "ops[0].eia_client_impl_id": []}},
               {"args": dict({"ops[0].csa_flags": 2,
                              "ops[0].csa_cb_program": 0x40000000,
-                             "ops[0].csa_sec_parms": []},
+                             "ops[0].csa_sec_parms": [{"cb_secflavor": 0}]},
                             **{f"ops[0].csa_fore_chan_attrs.{k}": v
                                for k, v in FORE_CHAN.items()},
                             **{f"ops[0].csa_back_chan_attrs.{k}": v
@@ -1556,7 +1771,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
         prog = (gs.get("prog") or "").strip() or t.get("prog")
         prog = normalize_program_alias(prog, gs)
         gs["prog"] = prog
-        proc = (gs.get("proc") or "").strip() or t.get("proc")
+        proc = normalize_proc_label((gs.get("proc") or "").strip() or t.get("proc"))
+        gs["proc"] = proc
         if act:
             if act not in S.CONN_ACTIONS:
                 raise S.Bad(f"steps[{i}]: unknown connection action {act!r} "
@@ -1785,8 +2001,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
     add_session(T, harness, sd, fixes)
     add_open(T, harness, sd, fixes)
     add_reclaim(T, harness, sd, fixes)
+    derived = check_server_state_order(R, harness)
     add_fh_identity(harness, fixes)
-    derived = []
     for i, t in enumerate(g.get("teardown") or []):
         a = fix_args(T, R, t.get("prog"), t.get("proc"), t.get("args"),
                      t.get("ops"), slots,
@@ -2033,7 +2249,22 @@ def main(argv):
                                 approved_order=approved)
         except (S.Bad, xdr.XdrError) as e:
             why = f"{type(e).__name__}: {e}"
-            failed.append((cid, why, harness_language_gap(rec, g, why)))
+            gap = harness_language_gap(rec, g, why)
+            card = rec.get("card") or rec.get("hypothesis") or {}
+            callback_gap = callback_language_gap(
+                card.get("request_sketch") or [])
+            if callback_gap:
+                parked.append({"cand_id": cid,
+                               "class": (rec.get("hypothesis") or {}).get("class"),
+                               "kernels_needed": [],
+                               "why": "harness_language_inexpressible",
+                               "missing_capability": callback_gap,
+                               "oracle_kinds": [],
+                               "rec": rec, "call": _call_meta(gf),
+                               "detail": callback_gap +
+                               ". It was not measured and is not negative evidence."})
+            else:
+                failed.append((cid, why, gap))
             continue
         except Exception as e:
             pipeline_errors.append((cid, type(e).__name__, str(e), traceback.format_exc()))

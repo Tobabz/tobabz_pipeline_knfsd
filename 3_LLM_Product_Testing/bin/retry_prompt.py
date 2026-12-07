@@ -233,7 +233,8 @@ def main(argv):
     bf = GEN / "out/build" / f"{cid}.json"
     if not att and bf.exists():
         b = json.loads(bf.read_text())
-        L = [base.read_text().rstrip(), "", "## The answer you gave was refused by the build", ""]
+        L = [base.read_text().rstrip(), "", "<!--trim 90-->",
+             "## The answer you gave was refused by the build", ""]
         gp = GEN / "out/gen" / f"{cid}.json"
         if gp.exists():
             L += gen_lines(json.loads(gp.read_text()), "the answer you gave")
@@ -251,7 +252,8 @@ def main(argv):
                  + (f" (the {len(att_bad)} attempts with no measurement record were skipped)"
                     if att_bad else ""))
 
-    L = [base.read_text().rstrip(), "", "## The previous attempts", ""]
+    L = [base.read_text().rstrip(), "", "<!--trim 90-->",
+         "## The previous attempts", ""]
     multi = len({t[0] for t in att}) > 1
     for tag, n, d in att:
         lbl = f"{n} ({tag})" if multi and tag else str(n)

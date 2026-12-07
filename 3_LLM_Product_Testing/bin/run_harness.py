@@ -769,7 +769,30 @@ def listener_val(v, where):
     raise Fail("static_check_failed", f"{where}: unknown substitution {v!r}")
 
 
-def coerce_val(v, kind, slots, where):
+def coerce_val(v, kind, slots, where, spec=None, op=None):
+    if kind == "vararray" and (spec or {}).get("type") == "stateid4":
+        out = []
+        for item in (v or []):
+            if isinstance(item, dict):
+                if set(("seqid", "other")) - set(item):
+                    raise Fail("static_check_failed", f"{where}: an explicit stateid needs seqid and other")
+                row = dict(item)
+                if isinstance(row.get("other"), str):
+                    row["other"] = bytes.fromhex(row["other"])
+                out.append(row)
+                continue
+            text = str(item).strip().lower()
+            prefix = "deleg_stateid" if "deleg" in text else "open_stateid"
+            seq = STATE.get(prefix + "_seqid")
+            other = STATE.get(prefix + "_other")
+            if seq is None or other is None:
+                raise Fail("setup_failed", f"{where}: {prefix} is not there yet")
+            if text.startswith("predict:"):
+                seq += int(text.split(":", 1)[1], 0)
+            elif text not in ("stateid", "open_stateid", "delegation", "deleg_stateid"):
+                raise Fail("static_check_failed", f"{where}: unknown stateid selector {item!r}")
+            out.append({"seqid": seq & 0xffffffff, "other": other})
+        return out
     if isinstance(v, str) and v.split(":", 1)[0] in (
             "listener", "listener_netid", "listener_prog", "listener_vers",
             "listener_port"):
@@ -793,7 +816,7 @@ def coerce_val(v, kind, slots, where):
 
 
 def fill(T, R, prog, proc, seed_args, ident, fh, slots, fh_dir=None):
-    paths = T.arg_paths(prog, proc)
+    paths = T.arg_paths(prog, proc, seed_args)
     out = {}
     for p, spec in paths.items():
         try:
@@ -826,7 +849,10 @@ def fill(T, R, prog, proc, seed_args, ident, fh, slots, fh_dir=None):
             elif isinstance(v, str) and spec["kind"] == "string":
                 v = v.encode()
             out[p] = v
-    return T.build_args(prog, proc, out)[1]
+    built = T.build_args(prog, proc, out)[1]
+    if set(paths) == {""} and isinstance(built, dict) and "" in built:
+        return built[""]
+    return built
 
 
 def nfs4_minor(prog):
@@ -1057,13 +1083,13 @@ def bind_fill(op, path, spec, where, conn=None, want=None):
     want = None
     if tail in ("seqid", "other") and len(segs) >= 2 and "stateid" in segs[-2]:
         fld = segs[-2]
-        if "lock_stateid" in fld:
+        if "lock_stateid" in fld or op == "OP_LOCKU":
             want = "lock_stateid"
-        elif "deleg" in fld:
+        elif "deleg" in fld or op == "OP_DELEGRETURN":
             want = "deleg_stateid"
-        elif "open_stateid" in fld:
+        else:
             want = "open_stateid"
-        key = f"{want}_{tail}" if want else f"stateid_{tail}"
+        key = f"{want}_{tail}"
     else:
         key = STATE_BY_TAIL.get(tail)
     if key is None:
@@ -1117,6 +1143,15 @@ def bind_fill(op, path, spec, where, conn=None, want=None):
     return v
 
 
+def special_stateid_value(source, path):
+    tail = str(path).rsplit(".", 1)[-1]
+    if source not in ("current", "anonymous") or tail not in ("seqid", "other"):
+        return None
+    if tail == "other":
+        return b"\0" * 12
+    return 1 if source == "current" else 0
+
+
 def fill_compound(T, R, prog, proc, seed_args, ident, fh, slots, ops,
                   fh_dir=None, slot=None, conn=None):
     arms = argop_arms(T)
@@ -1146,10 +1181,16 @@ def fill_compound(T, R, prog, proc, seed_args, ident, fh, slots, ops,
                 role = op_role_of(R, op, pth)
                 got = role_fill(role, ident, fh, fh_dir)
                 if got is None and role == "server_state":
-                    got = (seqfill[pth] if op == "OP_SEQUENCE" and pth in seqfill
-                           else bind_fill(
-                               op, pth, lf, f"ops[{j}]", conn,
-                               want=seed_args.get(f"ops[{j}].{pth}")))
+                    source = o.get("stateid_source")
+                    special = special_stateid_value(source, pth)
+                    if special is not None:
+                        got = special
+                    else:
+                        got = (seqfill[pth]
+                               if op == "OP_SEQUENCE" and pth in seqfill
+                               else bind_fill(
+                                   op, pth, lf, f"ops[{j}]", conn,
+                                   want=seed_args.get(f"ops[{j}].{pth}")))
                 if got is not None:
                     flat[pth] = got
                     continue
@@ -1157,7 +1198,7 @@ def fill_compound(T, R, prog, proc, seed_args, ident, fh, slots, ops,
                 if key not in seed_args:
                     raise Fail("setup_failed", f"{op}: the seed has no {key}")
                 flat[pth] = coerce_val(seed_args[key], lf.get("kind"), slots,
-                                       f"ops[{j}] {op} {pth}")
+                                       f"ops[{j}] {op} {pth}", spec=lf, op=op)
             entry[armname] = nest_flat(flat, f"ops[{j}] {op}")
         argarray.append(entry)
     tag = seed_args.get("tag", b"")
@@ -1575,6 +1616,86 @@ def run(harness, sd, T, R, lab, log):
     return rec
 
 
+COMPILE_PRIOR_RESPONSE = {
+    "OP_CREATE_SESSION": ("clientid",),
+    "OP_SETCLIENTID_CONFIRM": ("clientid", "confirm"),
+    "OP_RENEW": ("clientid",),
+    "OP_DESTROY_CLIENTID": ("clientid",),
+    "OP_SEQUENCE": ("sessionid", "sequenceid"),
+    "OP_DESTROY_SESSION": ("sessionid",),
+    "OP_CLOSE": ("open_stateid",),
+    "OP_OPEN_DOWNGRADE": ("open_stateid",),
+    "OP_READ": ("open_stateid",),
+    "OP_WRITE": ("open_stateid",),
+    "OP_SETATTR": ("open_stateid",),
+    "OP_COPY_NOTIFY": ("open_stateid",),
+    "OP_COPY": ("open_stateid",),
+    "OP_CLONE": ("open_stateid",),
+    "OP_LOCKU": ("lock_stateid",),
+    "OP_DELEGRETURN": ("deleg_stateid",),
+}
+
+
+def _compile_prior_response(ops):
+    return sorted({field for row in (ops or [])
+                   for field in COMPILE_PRIOR_RESPONSE.get(
+                       str((row or {}).get("op") or ""), ())})
+
+
+def _compile_state():
+    return {
+        "clientid": 1, "confirm": b"\0" * 8, "sequenceid": 1,
+        "sessionid": b"\0" * 16,
+        "open_stateid_seqid": 1, "open_stateid_other": b"\0" * 12,
+        "lock_stateid_seqid": 1, "lock_stateid_other": b"\0" * 12,
+        "deleg_stateid_seqid": 1, "deleg_stateid_other": b"\0" * 12,
+    }
+
+
+def compile_harness_requests(harness, sd, T, R):
+    state_reset()
+    STATE.update(_compile_state())
+    identities = {row["name"]: row for row in harness.get("identity") or []}
+    slots = sd.get("slots") or {}
+    fh = b"\0" * 32
+    rows = []
+    for block in ("steps", "teardown", "contend"):
+        hs, ss = harness.get(block) or [], sd.get(block) or []
+        if len(hs) != len(ss):
+            raise Fail("static_check_failed",
+                       f"{block}: harness has {len(hs)} steps but the seed has {len(ss)}")
+        for index, (step, seed_step) in enumerate(zip(hs, ss)):
+            if step.get("action"):
+                rows.append({"block": block, "step": index,
+                             "action": step.get("action"), "built": False})
+                continue
+            ident = identities.get(step.get("as"))
+            if ident is None:
+                raise Fail("setup_failed",
+                           f"{block}[{index}]: unknown identity {step.get('as')!r}")
+            prog, proc = step.get("prog"), step.get("proc")
+            ops = step.get("ops")
+            if ops is not None:
+                slot = (0, 1, 0) if any((o or {}).get("op") == "OP_SEQUENCE"
+                                        for o in ops) else None
+                args = fill_compound(T, R, prog, proc, seed_step.get("args") or {},
+                                     ident, fh, slots, ops, fh_dir=fh, slot=slot,
+                                     conn=step.get("conn"))
+            else:
+                args = fill(T, R, prog, proc, seed_step.get("args") or {},
+                            ident, fh, slots, fh_dir=fh)
+            argtype = T.proc(prog, proc)[3]
+            try:
+                wire = T.encode(argtype, args) if argtype else b""
+            except Exception as exc:
+                raise Fail("request_compile_failed",
+                           f"{block}[{index}] {prog}:{proc}: {type(exc).__name__}: {exc}") from exc
+            rows.append({"block": block, "step": index, "prog": prog,
+                         "proc": proc, "bytes": len(wire), "built": True,
+                         "prior_response_fields": _compile_prior_response(ops)})
+    return rows
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("harness")
@@ -1585,6 +1706,7 @@ def main(argv):
     ap.add_argument("--out-of-export", default=LAB["out_of_export"])
     ap.add_argument("--out", default=None)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--compile-only", action="store_true")
     a = ap.parse_args(argv[1:])
     log = (lambda *x: None) if a.quiet else (lambda *x: print(*x))
     state_reset()
@@ -1652,6 +1774,19 @@ def main(argv):
               "why": " | ".join(bad), "checks": bad,
               "drove_path": False, "first_mismatch": 0})
         return 2
+    if a.compile_only:
+        try:
+            compiled = compile_harness_requests(harness, sd, T, R)
+        except Exception as e:
+            tb = traceback.format_exc()
+            print(f"  !! request compile failed - {type(e).__name__}: {e}\n{tb}")
+            emit({"cand_id": harness.get("cand_id") or cid, "at": now(),
+                  "run": "request_compile_failed", "why": f"{type(e).__name__}: {e}",
+                  "traceback": tb, "compiled": []})
+            return 2
+        emit({"cand_id": harness.get("cand_id") or cid, "at": now(),
+              "run": "request_compile_ok", "compiled": compiled})
+        return 0
     lab = Lab(a.server, a.in_export, a.out_of_export,
               harness["needs"]["export"], harness["needs"]["file"],
               in_export2=a.in_export2)

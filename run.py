@@ -338,6 +338,8 @@ def s2_build(rd, src, answers):
     gen = rd / "2_gen"
     sh(rd, ["python3", S2 / "bin/build_harness.py", src, answers, gen],
        cwd=S2, check=False)
+    sh(rd, ["python3", S2 / "bin/preflight_requests.py", gen],
+       cwd=S2, check=False)
     errors = sorted((gen / "out/pipeline_error").glob("*.json"))
     if errors:
         log(rd, f"  !! S2 pipeline errors {len(errors)}: {[p.stem for p in errors[:12]]}")
