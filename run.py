@@ -1738,6 +1738,8 @@ def write_result(rd):
     _merge_by_rep = {g.get("representative"): g for g in _merge_manifest.get("groups") or []}
     _merge_pre = int(_merge_manifest.get("pre_count") or len(_ready_cids))
     _merge_post = int(_merge_manifest.get("post_count") or len(_ready_cids))
+    _known_duplicates = _merge_manifest.get("known_duplicates") or []
+    _known_members = sorted({x for row in _known_duplicates for x in row.get("members") or []})
     _off_cids = {p.stem for p in (rd / "off_profile").glob("*.json")}
     _skip_by_id = {r.get("cand_id"): r
                    for r in jl(rd / "2_gen/out/gen_prompts/skipped.jsonl") if r.get("cand_id")}
@@ -1818,6 +1820,7 @@ def write_result(rd):
           f"| candidates S1 sent down in this run (the S2 input) | {_n_s1} |",
            f"| S1 candidates before whole-pool merge | {_merge_pre} |",
            f"| S1 representatives after whole-pool merge | {_merge_post} |",
+           f"| S1 candidates skipped as already reported defects | {len(_known_members)} |",
           f"| S1 card corrections | {sum((_card_review.get('corrections') or {}).values())} |",
           f"| S1 card prose warnings | {sum((_card_review.get('warnings') or {}).values())} |",
           f"| S1 card repair calls / succeeded / failed | "
@@ -1858,6 +1861,19 @@ def write_result(rd):
            f"| pairs with an indeterminate verdict | {len(unjudged)} |",
           f"| pairs with a report told apart as background noise (taken out of target) | {_n_bgp} |",
           ""]
+    if _known_duplicates:
+        L += ["## Already reported defects skipped before S2", "",
+              "These S1 candidates were confirmed as the same root defect as an earlier S4 report.", "",
+              "| current candidate(s) | prior report | report first line | evidence |",
+              "|---|---|---|---|"]
+        for _row in _known_duplicates:
+            _known = _row.get("known") or {}
+            _members = ", ".join(f"`{x}`" for x in _row.get("members") or [])
+            _prior = f"{_known.get('round', '?')} / `{_known.get('known_report', _row.get('known_report'))}`"
+            _head = str(_known.get("report_head") or "").replace("|", "\\|")[:240]
+            _evidence = "; ".join(str(x).replace("|", "\\|") for x in _row.get("evidence") or [])[:360]
+            L.append(f"| {_members} | {_prior} | {_head} | {_evidence} |")
+        L += [""]
     if _n_s4 and not _n_exec:
         L += ["**there are 0 runs.** The report counts above mean nothing - "
               "the harness could not run.", ""]

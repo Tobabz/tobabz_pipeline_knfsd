@@ -531,19 +531,23 @@ GSS_PROBE_TOKEN = bytes.fromhex("60 06 06 04 2b 06 01 05".replace(" ", ""))
 
 
 def auth_cred(T, auth, ident, body, h):
+    length = (h.get("wire") or {}).get("credential_length")
     if auth in ("", "sys"):
-        return rpclib.cred(rpclib.AUTH_SYS,
-                           rpclib.auth_sys(uid=LAB["uid"], gid=LAB["gid"],
-                                           machine=ident["caller_name"].encode())), body
+        return rpclib.cred(
+            rpclib.AUTH_SYS,
+            rpclib.auth_sys(uid=LAB["uid"], gid=LAB["gid"],
+                            machine=ident["caller_name"].encode()),
+            length=length), body
     if auth == "null":
-        return rpclib.cred(rpclib.AUTH_NULL), body
+        return rpclib.cred(rpclib.AUTH_NULL, length=length), body
     if auth == "tls":
-        return rpclib.cred(rpclib.AUTH_TLS), body
+        return rpclib.cred(rpclib.AUTH_TLS, length=length), body
     if auth == "gss_init":
         tok = h.get("gss_token")
         tok = bytes.fromhex(tok) if tok else GSS_PROBE_TOKEN
-        cr = rpclib.cred(rpclib.RPCSEC_GSS,
-                         struct.pack(">IIIII", 1, 1, 0, 1, 0))
+        cr = rpclib.cred(
+            rpclib.RPCSEC_GSS, struct.pack(">IIIII", 1, 1, 0, 1, 0),
+            length=length)
         return cr, rpclib.opaque(tok)
     raise Fail("static_check_failed",
                f"unknown credential kind {auth!r} (the ones it knows are {AUTH_KINDS})")
@@ -588,10 +592,15 @@ def call(T, lab, conns, conn_name, prog, proc, args, ident, auth="sys", h=None,
     port = lab.port(pnum, vers)
     body = T.encode(argt, args) if argt else b""
     cr, body = auth_cred(T, auth, ident, body, h or {})
+    wire = (h or {}).get("wire") or {}
+    verifier = rpclib.cred(length=wire.get("verifier_length"))
+    raw_compound = any("opnum" in row for row in ((h or {}).get("ops") or []))
     c = conns.get(conn_name, port, ident["src"],
                   ident.get("port", "privileged") == "privileged")
-    msg = rpclib.call(pnum, vers, pno, credential=cr, args=body)
-    c.send(rpclib.mark(msg))
+    msg = rpclib.call(pnum, vers, pno, credential=cr,
+                      verifier=verifier, args=body)
+    c.send(rpclib.mark(msg, last=wire.get("record_last", True),
+                       length=wire.get("record_length")))
     raw = recv_reply(c, msg[:4])
     if meta is not None:
         meta["recv_bytes"] = max(0, len(raw) - 4) if raw else 0
@@ -639,6 +648,11 @@ def call(T, lab, conns, conn_name, prog, proc, args, ident, auth="sys", h=None,
     try:
         res, used = T.decode(rest, b, off + 4)
     except xdr.XdrError as e:
+        if raw_compound:
+            payload = b[off + 4:]
+            return ({"_wire_decode_error": str(e),
+                     "_wire_response_hex": payload.hex()},
+                    0, body, None)
         raise Fail("decode_failed",
                    f"{prog} {proc}: could not parse the response - {e}. Got "
                    f"{len(b)} bytes: {b[off + 4:off + 4 + 256].hex()}")
@@ -770,6 +784,24 @@ def listener_val(v, where):
 
 
 def coerce_val(v, kind, slots, where, spec=None, op=None):
+    if isinstance(v, dict) and "declared_length" in v:
+        if set(v) != {"data", "declared_length"}:
+            raise Fail("static_check_failed",
+                       f"{where}: a length override needs only data and declared_length")
+        raw_length = v["declared_length"]
+        if isinstance(raw_length, bool) or not isinstance(raw_length, (int, str)):
+            raise Fail("static_check_failed",
+                       f"{where}: declared_length is not a 32-bit integer")
+        try:
+            length = int(raw_length, 0) if isinstance(raw_length, str) else raw_length
+        except ValueError:
+            raise Fail("static_check_failed",
+                       f"{where}: declared_length is not a 32-bit integer")
+        if not 0 <= length <= 0xffffffff:
+            raise Fail("static_check_failed",
+                       f"{where}: declared_length does not fit in 32 bits")
+        return {"data": coerce_val(v["data"], kind, slots, where, spec, op),
+                "declared_length": length}
     if kind == "vararray" and (spec or {}).get("type") == "stateid4":
         out = []
         for item in (v or []):
@@ -829,26 +861,8 @@ def fill(T, R, prog, proc, seed_args, ident, fh, slots, fh_dir=None):
         else:
             if p not in seed_args:
                 raise Fail("setup_failed", f"{prog} {proc}: the seed has no {p}")
-            v = seed_args[p]
-            if isinstance(v, str) and v.split(":", 1)[0].startswith("listener"):
-                out[p] = listener_val(v, f"{prog} {proc} {p}")
-                continue
-            if isinstance(v, str) and v.startswith("$"):
-                name = v[1:]
-                if name not in slots:
-                    raise Fail("setup_failed", f"slots that are not bound {v}")
-                v = bytes.fromhex(slots[name])
-            elif isinstance(v, str) and spec["kind"] in ("varopaque", "fixopaque"):
-                try:
-                    v = bytes.fromhex(v)
-                except ValueError:
-                    raise Fail("static_check_failed",
-                               f"{prog} {proc} {p}: the value of a byte field is not hex "
-                               f"({v!r}). A varopaque or fixopaque is written in hex "
-                               f"(for example 4 bytes = \"41414141\")")
-            elif isinstance(v, str) and spec["kind"] == "string":
-                v = v.encode()
-            out[p] = v
+            out[p] = coerce_val(seed_args[p], spec["kind"], slots,
+                                f"{prog} {proc} {p}", spec=spec)
     built = T.build_args(prog, proc, out)[1]
     if set(paths) == {""} and isinstance(built, dict) and "" in built:
         return built[""]
@@ -1161,6 +1175,20 @@ def fill_compound(T, R, prog, proc, seed_args, ident, fh, slots, ops,
                                        "sa_highest_slotid": slot[2]}
     argarray = []
     for j, o in enumerate(ops):
+        if "opnum" in o:
+            try:
+                raw_opnum = o["opnum"]
+                if isinstance(raw_opnum, bool) or not isinstance(raw_opnum, (int, str)):
+                    raise ValueError("opnum is not an integer")
+                opnum = int(raw_opnum, 0) if isinstance(raw_opnum, str) else raw_opnum
+                body = bytes.fromhex(str(o.get("body_hex") or ""))
+                if not 0 <= opnum <= 0xffffffff:
+                    raise ValueError("opnum is outside uint32")
+            except (TypeError, ValueError) as exc:
+                raise Fail("static_check_failed",
+                           f"ops[{j}]: invalid raw operation ({exc})")
+            argarray.append(xdr.RawXdr(struct.pack(">I", opnum) + body))
+            continue
         op = o.get("op")
         if op not in arms:
             raise Fail("setup_failed", f"ops[{j}]: the op {op!r} is not in the table")
@@ -1272,13 +1300,16 @@ def send_one(T, R, lab, conns, idents, slots, fh, h, sd_step, blk, k, it, rec,
                    "rpc": rpcw, "status": st, "undecoded": left}
         if slot is not None:
             rec_obs["slot"] = {"slotid": slot[0], "sequenceid": slot[1]}
+        if isinstance(res, dict) and res.get("_wire_decode_error"):
+            rec_obs["response_decode_error"] = res["_wire_decode_error"]
+            rec_obs["response_raw"] = res.get("_wire_response_hex")
         if h.get("auth") and h["auth"] != "sys":
             rec_obs["auth"] = h["auth"]
         if ops is not None:
             harvest(res, ops, h.get("conn"))
             got = compound_op_status(res)
             rec_obs["ops"] = got
-            rec_obs["ops_sent"] = [o.get("op") for o in ops]
+            rec_obs["ops_sent"] = [o.get("op", o.get("opnum")) for o in ops]
             if slot is not None:
                 consumed = seq_consumed(got)
             want = [(j, o.get("op"), o.get("expect")) for j, o in enumerate(ops)

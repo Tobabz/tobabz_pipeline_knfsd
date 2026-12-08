@@ -180,22 +180,27 @@ def _norm_gate_field(field):
 
 def _header_language_missing(field):
     field = _norm_gate_field(field)
-    header_field = field.replace(" ", "_").replace(".", "_")
-    if ("record_marker" in header_field or "fragment_length" in header_field
-            or header_field.endswith("record_words") or header_field.endswith("record_length")):
-        return "RPC record-marker/fragment length"
-    if "header_length" in header_field or header_field.endswith("message_length"):
-        return "RPC header length"
-    if ("credential" in header_field or "cred" in header_field) and (
-            header_field.endswith(("length", "body_len")) or "body_length" in header_field):
-        return "RPC credential length"
-    if field.endswith("verifier.body") or field.endswith("verifier.body_length"):
-        return "RPC verifier body/length"
     if field in ("rpc.gss.version", "rpc.gss.sequence"):
         return "RPCSEC_GSS version/sequence"
     if field.startswith("rpcsec_gss.") or field.startswith("rpc.gss."):
         return "RPCSEC_GSS header field"
     return ""
+
+
+def _wire_length_key(field):
+    name = _norm_gate_field(field).replace(" ", "_").replace(".", "_")
+    if name.startswith("wire_"):
+        name = name[len("wire_"):]
+    if "record_marker" in name or "fragment_length" in name or \
+            name.endswith(("record_words", "record_length", "message_length")):
+        return "record_length"
+    if ("credential" in name or "cred" in name) and \
+            name.endswith(("length", "body_len", "body_length")):
+        return "credential_length"
+    if "verifier" in name and \
+            name.endswith(("length", "body_len", "body_length")):
+        return "verifier_length"
+    return None
 
 
 def normalize_proc_label(value):
@@ -297,7 +302,7 @@ def _sketch_mentions(actual, declared):
 
 
 _COMPOUND_OPS_FIELD = re.compile(
-    r"^(?:compound\.)?(?:ops|operations)(?:\[([0-9]+)\])?(?:\.op)?$")
+    r"^(?:compound\.)?(?:ops|operations)(?:\[([0-9]+)\])?(?:\.(op|opnum|body_hex))?$")
 _NAMED_OP_FIELD = re.compile(
     r"^(?:compound\.)?ops\[(OP_[A-Z0-9_]+)\](.*)$", re.IGNORECASE)
 
@@ -327,7 +332,12 @@ def _step_ops_value(step, *fields):
         if index >= len(ops):
             return True, None
         row = ops[index]
-        return True, (row.get("op") if isinstance(row, dict) else row) or None
+        if not isinstance(row, dict):
+            return True, row
+        member = match.group(2)
+        if member:
+            return True, row.get(member)
+        return True, row.get("op", row.get("opnum"))
     return False, None
 
 
@@ -372,12 +382,16 @@ def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
         action = generated_steps[i].get("action")
         step_ops_field, step_ops_value = _step_ops_value(
             generated_steps[i], mapped, controller)
+        length_key = _wire_length_key(mapped) or _wire_length_key(controller)
         callback_record = {
             "record.encoding": "well-formed RPC-over-TCP reply record",
             "record.last_fragment": True,
             "record.payload_length": "at least 24 bytes",
         }
-        if action == "await_callback" and controller in callback_record:
+        if length_key:
+            got = (generated_steps[i].get("wire") or {}).get(length_key)
+            wire_field, status = f"@step.wire.{length_key}", "step-field"
+        elif action == "await_callback" and controller in callback_record:
             got = callback_record[controller]
             wire_field, status = f"@runner.{controller}", "runner-filled"
         elif missing:
@@ -533,10 +547,6 @@ def harness_language_gap(rec, generated, failure=""):
                        "build_failure": failure},
                       ensure_ascii=False).lower()
     known = (
-        (("credential length", "cred length", "opaque_auth length", "uaddr_len"),
-         "RPC credential/envelope length cannot be selected independently"),
-        (("record marker", "fragment length"),
-         "RPC record-marker and fragment length cannot be selected independently"),
         (("raw rpc", "raw envelope", "whole rpc"),
          "raw RPC envelope bytes cannot be supplied by the harness language"),
     )
@@ -556,6 +566,18 @@ def coerce(T, prog, proc, path, raw):
         raise S.Bad(f"{prog} {proc}: the field {path!r} is not in the table")
     return coerce_spec(T, prog, proc, path, paths[path], raw)
 
+
+
+def wire_u32(raw, where):
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        raise S.Bad(f"{where}: a 32-bit integer is needed ({raw!r})")
+    try:
+        value = int(raw, 0) if isinstance(raw, str) else raw
+    except ValueError:
+        raise S.Bad(f"{where}: a 32-bit integer is needed ({raw!r})")
+    if not 0 <= value <= 0xffffffff:
+        raise S.Bad(f"{where}: {raw!r} does not fit in 32 bits")
+    return value
 
 def const_int(T, raw):
     tot, got = 0, False
@@ -584,7 +606,24 @@ def coerce_spec(T, prog, proc, path, spec, raw):
     k = spec["kind"]
     if isinstance(raw, str) and raw.startswith("$"):
         return raw
+    if k in ("string", "varopaque", "vararray") and isinstance(raw, dict) \
+            and "declared_length" in raw:
+        if set(raw) != {"data", "declared_length"}:
+            raise S.Bad(
+                f"{prog} {proc} {path}: a length override needs only data and declared_length")
+        return {
+            "data": coerce_spec(T, prog, proc, path, spec, raw["data"]),
+            "declared_length": wire_u32(
+                raw["declared_length"], f"{prog} {proc} {path}.declared_length"),
+        }
     if k == "enum":
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return wire_u32(raw, f"{prog} {proc} {path}")
+        if isinstance(raw, str):
+            try:
+                return wire_u32(raw.strip(), f"{prog} {proc} {path}")
+            except S.Bad:
+                pass
         domain = spec.get("domain") or {}
         if raw in domain or raw in domain.values():
             return raw
@@ -644,6 +683,11 @@ def coerce_spec(T, prog, proc, path, spec, raw):
                        disc_int in (case.get("values_int") or [])), None)
         arm = (chosen or {}).get("arm") if chosen else spec.get("default")
         if not arm:
+            if isinstance(disc, int) and not isinstance(disc, bool):
+                if len(values) == 2:
+                    raise S.Bad(
+                        f"{prog} {proc} {path}: undefined union discriminant cannot carry an arm value")
+                return {disc_name: disc}
             raise S.Bad(
                 f"{prog} {proc} {path}: union discriminant {values[0]!r} has no arm")
         has_value = len(values) == 2
@@ -1175,6 +1219,73 @@ def ok_status(T, prog, proc):
     return min(dom, key=lambda n: dom[n])
 
 
+
+def normalize_nullable_step(step, where):
+    ops = step.get("ops") or []
+    for index, row in enumerate(ops):
+        if not isinstance(row, dict):
+            raise S.Bad(f"{where}.ops[{index}] is not an object")
+        for key in tuple(row):
+            if row[key] is None:
+                row.pop(key)
+        named, raw = "op" in row, "opnum" in row
+        if named == raw:
+            raise S.Bad(
+                f"{where}.ops[{index}] must select exactly one of op or opnum")
+        if named and "body_hex" in row:
+            raise S.Bad(f"{where}.ops[{index}] named operation has raw body_hex")
+        if raw and "expect" in row:
+            raise S.Bad(f"{where}.ops[{index}] raw operation has named expect")
+        if raw and "body_hex" not in row:
+            raise S.Bad(
+                f"{where}.ops[{index}] raw operation needs body_hex (use an empty string for no body)")
+    if "wire" not in step:
+        return
+    wire = step.get("wire")
+    if not isinstance(wire, dict):
+        raise S.Bad(f"{where}.wire is not an object")
+    wire = {key: value for key, value in wire.items() if value is not None}
+    if wire:
+        step["wire"] = wire
+    else:
+        step.pop("wire", None)
+
+
+def normalize_wire_step(step, where):
+    wire = step.get("wire")
+    if not wire:
+        return
+    for key in ("credential_length", "verifier_length"):
+        if key in wire:
+            wire[key] = wire_u32(wire[key], f"{where}.wire.{key}")
+    if "record_length" in wire:
+        wire["record_length"] = wire_u32(
+            wire["record_length"], f"{where}.wire.record_length")
+        if wire["record_length"] > 0x7fffffff:
+            raise S.Bad(
+                f"{where}.wire.record_length does not fit in the 31-bit record marker")
+
+
+def normalize_raw_ops(step, where):
+    for index, row in enumerate(step.get("ops") or []):
+        if "opnum" not in row:
+            continue
+        row["opnum"] = wire_u32(row["opnum"], f"{where}.ops[{index}].opnum")
+        body = str(row.get("body_hex") or "")
+        try:
+            bytes.fromhex(body)
+        except ValueError:
+            raise S.Bad(f"{where}.ops[{index}].body_hex is not even-length hex")
+        row["body_hex"] = body
+
+
+def output_op(row, include_expect=True):
+    if "opnum" in row:
+        return {"opnum": row["opnum"], "body_hex": row.get("body_hex") or ""}
+    return {"op": row.get("op"),
+            **({"expect": row["expect"]}
+               if include_expect and row.get("expect") else {})}
+
 def wrap_op(prog, proc, entry):
     if not (str(prog).startswith("nfs4.") and str(proc).upper().startswith("OP_")):
         return False
@@ -1664,6 +1775,9 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
     trig = [s for s in (h.get("trigger") or []) if s.get("how") == "rpc"]
     dropped_local = [s for s in (h.get("trigger") or []) if s.get("how") != "rpc"]
     gsteps = g.get("steps") or []
+    for block in ("steps", "teardown", "contend"):
+        for index, step in enumerate(g.get(block) or []):
+            normalize_nullable_step(step, f"{block}[{index}]")
     if not gsteps:
         raise S.Bad("steps is empty - there is not one RPC to send")
     card = rec.get("card") or {}
@@ -1682,6 +1796,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
     wrapped = []
     fixes = list(_FIX)
     for i, gs in enumerate(gsteps):
+        normalize_wire_step(gs, f"steps[{i}]")
+        normalize_raw_ops(gs, f"steps[{i}]")
         t = trig[i] if i < len(trig) else {}
         act = (gs.get("action") or "").strip()
         prog = (gs.get("prog") or "").strip() or t.get("prog")
@@ -1766,6 +1882,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
         steps_changed.append(f"steps {len(trig)} -> {len(eff)}")
     for _blk in ("teardown", "contend"):
         for i, t in enumerate(g.get(_blk) or []):
+            normalize_wire_step(t, f"{_blk}[{i}]")
+            normalize_raw_ops(t, f"{_blk}[{i}]")
             if wrap_op(t.get("prog"), t.get("proc"), t):
                 wrapped.append(f"{_blk}[{i}] {t.get('prog')}:{t.get('proc')} → "
                                f"COMPOUND ops=[{str(t.get('proc')).upper()}]")
@@ -1826,9 +1944,9 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
         if s.get("repeat") and int(s["repeat"]) > 1:
             out["repeat"] = int(s["repeat"])
         if s.get("ops"):
-            out["ops"] = [{"op": o.get("op"),
-                           **({"expect": o["expect"]} if o.get("expect") else {})}
-                          for o in s["ops"]]
+            out["ops"] = [output_op(o) for o in s["ops"]]
+        if s.get("wire"):
+            out["wire"] = dict(s["wire"])
         return out
 
     targets = reach_targets(h, byfn or {}, rows or [], undriv)
@@ -1877,8 +1995,9 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
         "steps": [mk_step(t, s, i) for i, (t, s) in enumerate(zip(eff, gsteps))],
         "teardown": [{"prog": t.get("prog"), "proc": t.get("proc"),
                       "as": t.get("as"), "conn": t.get("conn"),
-                      **({"ops": [{"op": o.get("op")} for o in t["ops"]]}
-                         if t.get("ops") else {})}
+                     **({"ops": [output_op(o, include_expect=False)
+                                  for o in t["ops"]]} if t.get("ops") else {}),
+                     **({"wire": dict(t["wire"])} if t.get("wire") else {})}
                      for t in (g.get("teardown") or [])],
         "repeat_blocks": [{"from": int(rb["from"]), "to": int(rb["to"]),
                            "times": int(rb["times"]), "why": rb.get("why")}
@@ -1890,8 +2009,9 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                      "expect_reply": c.get("expect_reply") or "",
                      **({"repeat": int(c["repeat"])}
                         if c.get("repeat") and int(c["repeat"]) > 1 else {}),
-                     **({"ops": [{"op": o.get("op")} for o in c["ops"]]}
-                        if c.get("ops") else {})}
+                     **({"ops": [output_op(o, include_expect=False)
+                                  for o in c["ops"]]} if c.get("ops") else {}),
+                     **({"wire": dict(c["wire"])} if c.get("wire") else {})}
                     for c in (g.get("contend") or [])],
     }
     sd = {

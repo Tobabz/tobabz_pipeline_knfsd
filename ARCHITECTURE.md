@@ -259,6 +259,8 @@ S2, S3, and S4 still execute in candidate-number order; the order in
 `recheck_bundles.jsonl` lists bundles whose every candidate dropped out, so
 that bundle × lens can be read again.
 
+
+Before the final export, `merge_candidates.py` scans and confirms duplicate root causes across the whole S1 pool. It also reads target and in-scope S4 reports from earlier sibling rounds in the same `RUNS_DIR`; `PRIOR_ROUNDS=/absolute/round-a,/absolute/round-b` adds rounds elsewhere. Confirmed matches are recorded in `1_llm/merge/known_duplicates.jsonl` and are not sent to S2. A function-name guard rejects a prior-report match unless the current location or trigger function occurs in that report.
 **Rollback.** A record whose location is outside the scope while its quotes
 are inside it goes through `pool.py relocate` -> `relocate-prompts` -> a
 relocate call (`agents/relocate`, `schemas/relocate.json`) ->

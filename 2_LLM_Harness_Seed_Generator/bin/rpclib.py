@@ -7,8 +7,8 @@ AUTH_NULL, AUTH_SYS, AUTH_SHORT, RPCSEC_GSS, AUTH_TLS = 0, 1, 2, 6, 7
 be32 = lambda v: struct.pack(">I", v & 0xFFFFFFFF)
 
 
-def opaque(b: bytes) -> bytes:
-    return be32(len(b)) + b + b"\0" * ((4 - len(b) % 4) % 4)
+def opaque(b: bytes, length=None) -> bytes:
+    return be32(len(b) if length is None else length) + b + b"\0" * ((4 - len(b) % 4) % 4)
 
 
 def auth_sys(uid=0, gid=0, gids=(), machine=b"probe", stamp=0) -> bytes:
@@ -18,8 +18,8 @@ def auth_sys(uid=0, gid=0, gids=(), machine=b"probe", stamp=0) -> bytes:
     return body
 
 
-def cred(flavor=AUTH_NULL, body=b"") -> bytes:
-    return be32(flavor) + opaque(body)
+def cred(flavor=AUTH_NULL, body=b"", length=None) -> bytes:
+    return be32(flavor) + opaque(body, length=length)
 
 
 def call(prog, vers, proc, credential=None, verifier=None, args=b"", xid=None,

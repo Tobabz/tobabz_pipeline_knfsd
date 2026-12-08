@@ -111,6 +111,19 @@ expect_reply  the expected status of that response (NFS3_OK and so on). An empty
 why     **what this step races with**. If it cannot be written, do not put it in
 ```
 
+Well-formed requests are the default. Only when the S1 card explicitly requires
+an invalid enum, raw COMPOUND operation, or mismatched declared length, use these
+wire escapes:
+- Any enum value may be a decimal or `0x` uint32, including an undefined value.
+- Every operation has four keys. A named operation is
+  `{"op": "OP_NAME", "expect": "NFS4_OK", "opnum": null, "body_hex": null}`.
+  A raw operation is `{"op": null, "expect": null, "opnum": "0xffffffff", "body_hex": ""}`;
+  `body_hex` is exact bytes and may be empty or truncated.
+- For an XDR string, variable opaque, or variable array, use
+  `{"data": <normal value>, "declared_length": <uint32>}` as the argument value.
+- Every step has `wire` with `credential_length`, `verifier_length`, `record_length`,
+  and `record_last`. Set unused values to `null`; four `null` values mean a normal RPC call.
+
 The value of a `varopaque` or `fixopaque` field (`data` and so on) is **hex** - two characters are one byte,
 the same rule as a slot. So for `NFSPROC3_WRITE` the byte length of `count` and `data` has to
 match - `count=4`, `data="41414141"`.
@@ -134,9 +147,9 @@ path (for example `<semantic_name>` to `<xdr.field.path>`). For fields the harne
 use only `@harness.fh`, `@harness.auth`, or `@harness.identity` as appropriate.
 RPC header controllers use the step itself: program/procedure map to `prog`/`proc`, message
 type is always CALL, and credential flavor maps to step `auth` or `@harness.auth`. Header
-length, record-marker/fragment length, GSS version/sequence, and credential length are
-harness-language gaps: keep the encodable request and let the builder record only that
-missing condition.
+Map a controlled credential/verifier length to `wire.credential_length` or
+`wire.verifier_length`, and a record-marker/fragment length to `wire.record_length`.
+GSS version/sequence outside `gss_init` remains a harness-language gap.
 An RPC step in the S1 request sketch must stay an RPC step: do not replace it with a local `action`.
 For `gss_init`, a gate-controlled `gss_token` is non-empty even-length hex; the empty short probe
 is only valid when no gate controls the token. Established-context DATA/INTEGRITY/PRIVACY and
@@ -178,7 +191,7 @@ A `repeat_blocks` range outside steps. A `times` of 1. **A `times` or `repeat` o
 A `repeat` on a step inside a block, including `repeat: 1`. A block that cuts an overlap group. Two blocks that overlap.
 A `contend` whose `at` is outside the steps range. A `conn` the same as the step it overlaps.
 A `repeat` different from the step it overlaps. An empty `why`.
-A field name that is not in the prompt. An enum value that is not listed. Writing a `filled_by=harness` field.
+A field name that is not in the prompt. Writing a `filled_by=harness` field.
 Writing an identity slot as bytes instead of `$name`. Referring to a slot or identity that was not declared.
 Changing the number or order of `steps`. A teardown that leaves a slot behind.
 Give no explanation, comment or prose. Give one JSON object only.

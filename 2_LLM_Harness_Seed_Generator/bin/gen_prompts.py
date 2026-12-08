@@ -630,11 +630,17 @@ def prompt(rec, T, R):
              semantic field name. RPC header controllers are step/runner fields: map program and
              procedure to `prog` and `proc`; message type is always CALL; credential flavor maps to
              step `auth` or `@harness.auth`. For a filled_by=harness controller use only
-             `@harness.fh`, `@harness.auth`, or `@harness.identity`. Header length,
-             record-marker/fragment length, GSS version/sequence, and credential length are recorded
-             as harness-language gaps; do not drop an otherwise encodable request for one of those
-             fields. An omitted encodable controller or missing encoded field is refused.
+             `@harness.fh`, `@harness.auth`, or `@harness.identity`. Map RPC credential and
+             verifier declared lengths to `wire.credential_length` and `wire.verifier_length`,
+             and record-marker/fragment length to `wire.record_length`. GSS version/sequence
+             remains a harness-language gap. An omitted encodable controller is refused.
              args takes only filled_by=seed fields. A filled_by=harness field does not go in.
+             Well-formed wire values are the default. Only when the card explicitly requires a
+             malformed value: an enum may be a decimal or `0x` uint32; a length-prefixed
+             string, opaque value, or variable array may be `{{\"data\": value,
+             \"declared_length\": uint32}}`. Every step has `wire` with credential_length,
+             verifier_length, record_length, and record_last; set unused entries to null, and
+             four null entries mean a normal RPC call.
              If a premise says to use the same connection, make conn the same.
   auth       the **RPC credential** of this step. Empty is AUTH_SYS (what the lab's export uses).
                null      sent with no credential
@@ -677,6 +683,11 @@ def prompt(rec, T, R):
              put that op in `ops`. One step = one RPC still holds (a COMPOUND is
              one RPC). On a step of another procedure, put an **empty array**.
              **The session and SEQUENCE are the harness's - write only the ops the card needs.**
+             Every op has all four keys. A named op is `{{\"op\": \"OP_NAME\", \"expect\":
+             \"NFS4_OK\", \"opnum\": null, \"body_hex\": null}}`. Only when the card requires
+             a malformed operation, use `{{\"op\": null, \"expect\": null, \"opnum\":
+             32-bit integer, \"body_hex\": \"...\"}}`; an empty or truncated body is intentional
+             and must not be repaired.
              For 4.1 and 4.2 EXCHANGE_ID -> CREATE_SESSION -> SEQUENCE+RECLAIM_COMPLETE, and
              in 4.0, when an op needing a clientid like OPEN or LOCK is used, SETCLIENTID ->
              SETCLIENTID_CONFIRM, go in **front, by the builder.** If a 4.1+ COMPOUND's first op

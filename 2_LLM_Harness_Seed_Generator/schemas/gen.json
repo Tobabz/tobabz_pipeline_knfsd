@@ -115,7 +115,8 @@
      "repeat",
      "timeout_s",
      "reply",
-     "cb_reply"
+      "cb_reply",
+      "wire"
     ],
     "properties": {
      "as": {
@@ -137,12 +138,26 @@
         "path": {
          "type": "string"
         },
-        "value": {
-           "type": ["string", "number", "boolean", "array"],
-           "items": {
-            "type": ["string", "number", "boolean"]
+         "value": {
+          "anyOf": [
+           {
+            "type": ["string", "number", "boolean", "array"],
+            "items": {"type": ["string", "number", "boolean"]}
+           },
+           {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["data", "declared_length"],
+            "properties": {
+             "data": {
+              "type": ["string", "number", "boolean", "array"],
+              "items": {"type": ["string", "number", "boolean"]}
+             },
+             "declared_length": {"type": ["integer", "string"]}
+            }
            }
-        }
+          ]
+         }
        }
       }
      },
@@ -183,28 +198,45 @@
       "type": "string",
       "description": "the procedure this step sends (NFSPROC3_LOOKUP · NLMPROC4_LOCK ...). Use only a name from the 'fields these steps use' table above. An empty string uses what the record's trigger wrote."
      },
-     "ops": {
-      "type": "array",
-      "description": "**the list of operations of an NFSv4 COMPOUND step.** It is non-empty only when proc is COMPOUND. The OP_* of NFSv4 are not procedures but operations inside a COMPOUND - set the step's proc to COMPOUND and put the op in here. One step = one RPC still holds. In 4.1 and 4.2 the first op has to be OP_SEQUENCE (the session), and the COMPOUND that makes the session is kept separate with EXCHANGE_ID and CREATE_SESSION.",
-      "items": {
+      "ops": {
+       "type": "array",
+       "description": "All four keys are required. A named operation sets op and expect, with opnum and body_hex null. A raw operation sets opnum and body_hex, with op and expect null.",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op", "expect", "opnum", "body_hex"],
+        "properties": {
+         "op": {"type": ["string", "null"]},
+         "expect": {"type": ["string", "null"]},
+         "opnum": {
+          "type": ["integer", "string", "null"],
+          "description": "an exact uint32 operation number for an intentionally raw operation"
+         },
+         "body_hex": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-fA-F]*$",
+          "description": "the exact raw bytes after opnum; empty and truncated bodies are allowed"
+         }
+        }
+       }
+      },
+      "wire": {
        "type": "object",
        "additionalProperties": false,
        "required": [
-        "op",
-        "expect"
+        "credential_length",
+        "verifier_length",
+        "record_length",
+        "record_last"
        ],
        "properties": {
-        "op": {
-         "type": "string",
-         "description": "the OP_* name (only one from the 'COMPOUND op' table above)"
-        },
-        "expect": {
-         "type": "string",
-         "description": "the status that op will return. An empty string if unknown - the status of the whole COMPOUND is the first failing op's, so it is looked at per op"
-        }
-       }
-      }
-     },
+        "credential_length": {"type": ["integer", "string", "null"]},
+        "verifier_length": {"type": ["integer", "string", "null"]},
+        "record_length": {"type": ["integer", "string", "null"]},
+        "record_last": {"type": ["boolean", "null"]}
+       },
+       "description": "Required wire shape. Set all four fields to null for a normal well-formed RPC request."
+      },
      "action": {
       "type": "string",
       "enum": [

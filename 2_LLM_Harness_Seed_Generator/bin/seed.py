@@ -256,6 +256,18 @@ def check_compound(T, R, h, s2, w, prog, proc):
     seen_seq = False
     for j, o in enumerate(ops):
         op = o.get("op")
+        if "opnum" in o:
+            try:
+                raw_opnum = o["opnum"]
+                if isinstance(raw_opnum, bool) or not isinstance(raw_opnum, (int, str)):
+                    raise ValueError("opnum is not an integer")
+                opnum = int(raw_opnum, 0) if isinstance(raw_opnum, str) else raw_opnum
+                bytes.fromhex(str(o.get("body_hex") or ""))
+                if not 0 <= opnum <= 0xffffffff:
+                    raise ValueError("opnum is outside uint32")
+            except (TypeError, ValueError) as exc:
+                bad.append(f"{w}.ops[{j}]: invalid raw operation ({exc})")
+            continue
         if op not in arms:
             bad.append(f"{w}.ops[{j}]: the op {op!r} is not in the table")
             continue

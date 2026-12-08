@@ -212,6 +212,17 @@ def _machine_reason(rd, cid, candidate, verdicts, unverifiable):
                         "source": "1_llm/pool/unverifiable.jsonl",
                         "kind": uv_kind,
                         "reason": (uv.get("_unverifiable") or {}).get("why_text")})
+    for row in _jsonl(rd / "1_llm/merge/known_duplicates.jsonl", required=False):
+        if row.get("accepted") and cid in (row.get("members") or []):
+            known = row.get("known") or {}
+            reasons.append({
+                "stage": "s1_machine",
+                "source": "1_llm/merge/known_duplicates.jsonl",
+                "kind": "already_reported_duplicate",
+                "reason": (f"same root defect as {known.get('round', 'prior round')} "
+                           f"candidate {known.get('known_report', row.get('known_report'))}: "
+                           f"{known.get('report_head', '')}"),
+            })
     p = rd / "2_gen/out/build" / f"{cid}.json"
     if p.is_file():
         d = _json(p)

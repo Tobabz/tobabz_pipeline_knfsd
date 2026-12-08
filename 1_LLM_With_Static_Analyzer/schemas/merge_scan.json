@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["groups"],
+  "required": ["groups", "known_duplicates"],
   "properties": {
     "groups": {
       "type": "array",
@@ -13,6 +13,19 @@
         "properties": {
           "member_ids": {"type": "array", "minItems": 2, "items": {"type": "string"}},
           "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "known_duplicates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["candidate_id", "known_report", "evidence"],
+        "properties": {
+          "candidate_id": {"type": "string"},
+          "known_report": {"type": "string"},
+          "evidence": {"type": "array", "minItems": 2, "items": {"type": "string"}}
         }
       }
     }

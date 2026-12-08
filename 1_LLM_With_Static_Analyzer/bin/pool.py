@@ -1515,6 +1515,7 @@ def cmd_export(args):
     merge_path = getattr(args, "merge", None)
     if merge_path:
         manifest = json.loads(pathlib.Path(merge_path).read_text(encoding="utf-8"))
+        known_members = set(manifest.get("known_duplicate_by_member") or {})
         q_by = {r["cand_id"]: r for r in q}
         expected = set(q_by)
         got = set(manifest.get("by_member") or {})
@@ -1526,6 +1527,8 @@ def cmd_export(args):
         for group in manifest.get("groups") or []:
             active = [x for x in group["members"] if x in expected]
             if not active:
+                continue
+            if any(x in known_members for x in active):
                 continue
             rep = (group["representative"] if group["representative"] in expected
                    else min(active, key=q_position.get))

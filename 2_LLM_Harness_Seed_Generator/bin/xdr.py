@@ -47,6 +47,31 @@ class XdrError(Exception):
     pass
 
 
+class RawXdr(bytes):
+    pass
+
+
+def _uint32(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise XdrError(f"{where}: a 32-bit integer is needed ({value!r})")
+    try:
+        number = int(value, 0) if isinstance(value, str) else value
+    except ValueError:
+        raise XdrError(f"{where}: a 32-bit integer is needed ({value!r})")
+    if not 0 <= number <= 0xffffffff:
+        raise XdrError(f"{where}: {number} does not fit in 32 bits")
+    return number
+
+
+def _length_override(value, where):
+    if not isinstance(value, dict) or "declared_length" not in value:
+        return value, None
+    extra = set(value) - {"data", "declared_length"}
+    if "data" not in value or extra:
+        raise XdrError(
+            f"{where}: a length override needs only data and declared_length")
+    return value["data"], _uint32(value["declared_length"], where)
+
 def _strip(d):
     if not isinstance(d, dict):
         return d
@@ -414,6 +439,8 @@ class Tables:
         return None
 
     def encode(self, type_name, value):
+        if isinstance(value, RawXdr):
+            return bytes(value)
         if type_name in (None, "void"):
             return b""
         kind, d = self.resolve(type_name)
@@ -436,10 +463,12 @@ class Tables:
         if kind == "enum":
             vals = d["values"]
             if isinstance(value, str):
-                if value not in vals:
-                    raise XdrError(f"{where}: {value!r} is not a valid value "
-                                   f"(possible: {sorted(vals)})")
-                value = vals[value]
+                if value in vals:
+                    value = vals[value]
+                else:
+                    value = _uint32(value, where)
+            else:
+                value = _uint32(value, where)
             return struct.pack(">I", value)
         if kind == "struct":
             out = b""
@@ -482,11 +511,12 @@ class Tables:
         if k == "basic":
             return self.encode(f["type"], value)
         if k in ("string", "varopaque"):
+            value, declared = _length_override(value, where)
             b = _as_bytes(value)
             mx = f.get("max")
             if isinstance(mx, int) and mx and len(b) > mx:
                 raise XdrError(f"{where}: {len(b)} bytes is over the maximum of {mx}")
-            return struct.pack(">I", len(b)) + _pad(b)
+            return struct.pack(">I", len(b) if declared is None else declared) + _pad(b)
         if k == "fixopaque":
             b = _as_bytes(value)
             n = f.get("size")
@@ -494,9 +524,13 @@ class Tables:
                 raise XdrError(f"{where}: it has to be exactly {n} bytes (got {len(b)})")
             return _pad(b)
         if k in ("vararray", "fixarray"):
+            declared = None
+            if k == "vararray":
+                value, declared = _length_override(value, where)
             if not isinstance(value, (list, tuple)):
                 raise XdrError(f"{where}: an array is needed")
-            out = b"" if k == "fixarray" else struct.pack(">I", len(value))
+            out = (b"" if k == "fixarray" else
+                   struct.pack(">I", len(value) if declared is None else declared))
             for el in value:
                 out += self.encode(f["type"], el)
             return out
