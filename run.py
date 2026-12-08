@@ -1127,6 +1127,10 @@ def s4_stale(rd, cid, kern):
         return None
     try:
         d = json.loads(res.read_text())
+        if d.get("run_state") == "run failed":
+            return "the previous run did not shake it (run failed)"
+        if d.get("run_state") == "not run":
+            return None
         _st = d.get("_stamp") or {}
         was = (_st.get("harness_sha256") or "")
         now_ = "sha256:" + hashlib.sha256(h.read_bytes()).hexdigest()[:16]
@@ -1160,12 +1164,29 @@ def s4_stale(rd, cid, kern):
     return None if was == now_ else "the harness changed after that verdict"
 
 
+def s4_oracle_refusal(logfile):
+    try:
+        lines = logfile.read_text(errors="replace").splitlines()
+    except OSError:
+        return "the fuzz log did not contain a readable refusal reason"
+    markers = ("a machine cannot judge the state observation specification",
+               "a machine cannot judge the response assertion specification")
+    for index in range(len(lines) - 1, -1, -1):
+        if any(marker in lines[index] for marker in markers):
+            for line in reversed(lines[max(0, index - 8):index]):
+                detail = line.strip()
+                if detail and not detail.startswith(("$ ", "!!")):
+                    return detail[:600]
+            return lines[index].strip()[:600]
+    return "the fuzz log did not contain a refusal reason"
+
+
 def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
     lf = rd / "4_fuzz" / f"s4.{tag or kern}.log"
     facility_failures = 0
     boot_fail_max = int(os.environ.get("S4_BOOT_FAIL_MAX", "3"))
     for i, (cid, reach) in enumerate(pairs):
-        _halt = s4_halt(rd)
+        _halt = s4_halt(rd, kern)
         if _halt:
             log(rd, f"  !! stop mark before {cid}×{kern}: {_halt}")
             for c2, _r2 in pairs[i:]:
@@ -1197,19 +1218,26 @@ def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
             log(rd, f"  (o) {cid}×{kern} - shaking it on a partial reach. A report that fires is "
                     f"valid, but one that does not fire is **not a refutation**")
         rc = s4_one(rd, cid, kern, logfile=lf, worker=worker, reach=reach)
-        if rc not in (0, 2) and not res.is_file():
+        if rc not in (0, 2, 5) and not res.is_file():
             log(rd, f"  (retry) {cid}×{kern} - rc={rc} and there is no result. Forced the {kern} lab "
                     f"down, bringing it up again and running it once more")
             lab(rd, "down", kern)
             lab_up(rd, [kern])
             rc = s4_one(rd, cid, kern, logfile=lf, worker=worker, reach=reach)
+        if rc == 5:
+            reason = s4_oracle_refusal(lf)
+            why = ("S4 could not judge this candidate's oracle specification: "
+                   + reason)
+            s4_result(rd, cid, kern, "not_run", why, run_state="not run")
+            log(rd, f"  (skip) {cid}×{kern} - {why}")
+            continue
         if rc == 3:
             failed.append({"kernel": kern, "cand_id": cid,
                            "why": "the facility check failed (rc=3): export fixtures are missing. "
                                   f"Run `bash {PREP}/vm/run-lab.sh up {kern}` "
                                   "first"})
             why = f"{kern} export fixtures are missing (rc=3); this affects the whole lab"
-            s4_halt(rd, why)
+            s4_halt(rd, kern, why)
             log(rd, f"  !! {kern}/{tag or kern}: the whole facility is not ready - the remaining "
                     f"{len(pairs) - i} pairs of this lane are not run. "
                     f"For the reason see {lf.name}")
@@ -1229,7 +1257,7 @@ def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
                 why = (f"the {kern} lab could not be reached for {facility_failures} "
                        "consecutive pairs")
                 failed.append({"kernel": kern, "cand_id": cid, "why": why})
-                s4_halt(rd, why)
+                s4_halt(rd, kern, why)
                 for c2, _r2 in pairs[i + 1:]:
                     s4_result(rd, c2, kern, "unjudged",
                               f"the whole lab facility was halted: {why}")
@@ -1273,19 +1301,25 @@ def s4_block(rd, cid, kern, limits):
         log(rd, f"      {l.get('kind')}: {str(l.get('why'))[:150]}")
 
 
-def s4_halt(rd, why=None):
+def s4_halt(rd, kern=None, why=None):
     f = rd / "4_fuzz/HALT.json"
     if why is None:
         if not f.is_file():
             return None
         try:
-            return json.loads(f.read_text()).get("why")
+            row = json.loads(f.read_text())
+            if kern is None:
+                return row
+            if row.get("kernel") not in (None, kern):
+                return None
+            return row.get("why")
         except Exception:
-            return "there is a stop mark"
+            return ({"why": "there is a stop mark"} if kern is None
+                    else "there is a stop mark")
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({
-        "at": now(), "why": why,
-        "_why": "the whole lab facility failed, not one candidate pair. Fix it, remove this file and resume.",
+        "at": now(), "kernel": kern, "why": why,
+        "_why": "this kernel's lab facility failed, not one candidate pair. Fix it, remove this file and resume.",
     }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return why
 
@@ -1293,9 +1327,10 @@ def s4_halt(rd, why=None):
 def run_s4(rd):
     _h = s4_halt(rd)
     if _h:
-        log(rd, f"  !! the previous run left a stop mark: {_h} - no pair is started. "
-                f"Fix it and remove `4_fuzz/HALT.json`")
-        return
+        _hk = _h.get("kernel") or "all kernels"
+        log(rd, f"  !! the previous run left a stop mark for {_hk}: "
+                f"{_h.get('why') or 'unknown reason'} - only that kernel is held. "
+                "Other kernels continue; fix it and remove `4_fuzz/HALT.json` to resume it")
     _sc = rd / "4_fuzz/scope_caches.json"
     if not _sc.is_file():
         sh(rd, ["python3", ROOT / "bin/scope_caches.py", str(rd)], check=False)

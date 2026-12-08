@@ -359,7 +359,7 @@ if [ "$HAS_PROBE" = 1 ]; then
   PCHK=$(KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --check "$H0" \
            --kernel "$KERNEL" 2>&1) || {
     printf '%s\n' "$PCHK" | sed 's/^/    /'
-    echo "  !! a machine cannot judge the state observation specification - it is not shaken" >&2; exit 3; }
+    echo "  !! a machine cannot judge the state observation specification - it is not shaken" >&2; exit 5; }
   echo "  the state observation oracle - attached and detached through tracefs for each execution"
 fi
 [ "$HAS_LEAK" = 1 ] && echo "  the leak oracle - kmemleak clear -> scan x2 for each execution"
@@ -395,7 +395,7 @@ if [ "$HAS_ASSERT" = 1 ]; then
   echo "  the response assertion oracle - a machine computes the expression for each execution (the history stays in $LOG)"
   ACHK=$(python3 "$S2/bin/assert_oracle.py" --check "$H0" 2>&1) || {
     printf '%s\n' "$ACHK" | sed 's/^/    /'
-    echo "  !! a machine cannot judge the response assertion specification - it is not shaken" >&2; exit 3; }
+    echo "  !! a machine cannot judge the response assertion specification - it is not shaken" >&2; exit 5; }
 fi
 
 . "$PREP/probes/fxreset.sh"
