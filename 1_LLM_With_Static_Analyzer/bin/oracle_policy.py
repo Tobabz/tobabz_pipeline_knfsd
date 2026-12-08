@@ -15,20 +15,6 @@ KIND_HOWTO = {
                  "a response — is **KMSAN** (`BUG: KMSAN: uninit-value in "
                  "<fn>`), which cannot be built together with KASAN or KCSAN "
                  "(lib/Kconfig.kmsan) and so lives in a lab of its own.",
-    "assert": "a response assertion, **computed by machine.** Name the step, "
-              "the response field, and the comparison **as an expression a "
-              "program can evaluate** (`len(resp.resok.data) <= req.count`, "
-              "`status == 'NFS3ERR_INVAL'`, `resp.resok.count in [0, "
-              "req.count]`) — never a sentence of prose. Give the evidence (the "
-              "RFC clause or the kernel line that forbids it) and **the control "
-              "request**: the same request with the trigger value put back to a "
-              "normal one, which must come back correct. Downstream reports it "
-              "only when the trigger violates the expression **and the control "
-              "satisfies it** - the control is part of the verdict.",
-    "probe": "a kernel-state observation. Write **the function to attach to**, "
-             "**the value to read** there (a refcount, a return value, a "
-             "pointer, a list length), and **the value you expect** when the "
-             "defect is present.",
     "leak": "kmemleak. Name **the object that leaks** — its allocation site and "
             "type — and the step that should have freed it.",
 }
@@ -44,14 +30,14 @@ def main():
         print(f"there is no lab definition: {LAB_JSON}", file=sys.stderr)
         return 1
     d = json.loads(LAB_JSON.read_text(encoding="utf-8"))
-    kinds = (d.get("oracle_policy") or {}).get("kinds") or ["sanitizer", "assert"]
+    kinds = (d.get("oracle_policy") or {}).get("kinds") or ["sanitizer", "leak"]
     ks = d.get("kernels") or {}
 
     live, parked = [], []
     for name, k in sorted(ks.items()):
         if k.get("gcov"):
             continue
-        pres = [p for p in (k.get("oracle_match") or []) if p != "assert"]
+        pres = [p for p in (k.get("oracle_match") or []) ]
         if not pres:
             continue
         (live if k.get("enabled", True) else parked).append((name, pres))
@@ -66,14 +52,15 @@ def main():
     for k in kinds:
         L += [f"- `{k}` — {KIND_HOWTO.get(k, 'no guidance declared for this kind')}"]
     L += ["",
-          "**Do not filter by defect kind.** A defect that only a response assertion or a",
-          "state probe can see is collected exactly like a sanitizer one. Leave the oracle",
-          "empty only when **none** of the kinds above can judge it — then say in the",
-          "finding why each of them cannot, and the record is kept for a later round (it is",
-          "not thrown away).", ""]
-    if [k for k in ("assert", "probe", "leak") if k in kinds]:
-        L += ["A wrong oracle costs a harness, a reach measurement and a fuzzing budget",
-              "before anyone notices — so claim only what the machine will really show.", ""]
+          "Do not emit a candidate whose consequence cannot be reported by a kernel checker",
+          "or kmemleak. A wrong response code, return value, or other protocol mismatch is",
+          "outside this pipeline when it has no checker-visible or kmemleak-visible effect.",
+          "",
+          "For KCSAN candidates, keep only races that cause a memory error (use-after-free, out-of-bounds, double-free) or corrupt an object, lock, or state value. Harmless statistics and debug counters are not candidates.",
+          "Write one sentence in `race_consequence` naming what is corrupted or which memory error follows.",
+          "",
+          "A wrong oracle costs a harness, a reach measurement and a fuzzing budget before",
+          "anyone notices — so claim only what the machine will really show.", ""]
 
     if live:
         L += ["## Sanitizers that can be verified this round", ""]
@@ -96,15 +83,12 @@ def main():
             L += ["**So: if the defect has a consequence that one of the verifiable",
                   "sanitizers above would print, write the oracle for that consequence",
                   "instead.** A data race is not interesting because it is a race; it is",
-                  "interesting because of what it does. If the race lets one path free an",
+                  "interesting because of what it does. A concurrency candidate must say in `race_consequence` what memory error or state corruption follows. If the race lets one path free an",
                   "object while another still holds the pointer, the honest and *verifiable*",
                   f"oracle is `{live_pres[0]} slab-use-after-free in <fn>` — not",
                   "`KCSAN: data-race in <a> / <b>`. Same for a torn length or index that",
                   "then gets used to read or write: name the out-of-bounds access.",
-                  "",
-                  "Reach for the parked prefix only when the race has **no** such",
-                  "consequence — when the worst case really is just an inconsistent value",
-                  "read. Then say so, and expect the candidate to wait.", ""]
+                  "",]
 
     sc = d.get("server_concurrency") or {}
     if sc:

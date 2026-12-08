@@ -324,6 +324,8 @@ def cmd_hunt_cards(args):
                 rep.bad("the expected observation is empty", where, "")
             if loc.get("class") == "concurrency" and not card.get("concurrency"):
                 rep.bad("a concurrency card has no two-path description", where, "")
+            if loc.get("class") == "concurrency" and not str(card.get("race_consequence") or "").strip():
+                rep.bad("a concurrency card has no damaging race consequence", where, "")
             if loc.get("class") != "concurrency" and card.get("concurrency") is not None:
                 rep.bad("a non-concurrency card has a concurrency block", where, "")
         for i, row in enumerate(d.get("refuted") or []):

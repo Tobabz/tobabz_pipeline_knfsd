@@ -10,12 +10,10 @@ lab VM on the operator's own machine. No third-party or production system is inv
 The purpose is to find defects so they can be fixed and reported upstream. What you produce
 is a **defect report with a detection oracle** — a sanitizer signature such as
 `KASAN: slab-out-of-bounds in <fn>`. Downstream turns that into a test
-that sends requests to the lab VM and judges the result by what the sanitizer kernel
-prints. Downstream judges by what a machine observes (a sanitizer or kernel-warning
-report, a response assertion with a control execution, a state probe, or kmemleak),
+that sends requests to the lab VM and judges the result by a kernel-checker report or kmemleak,
 after S3 confirms the expected ftrace function order and gcov trigger-line reachability.
-**Which oracle kinds and which sanitizers count is declared per round** — see the generated
-policy block, which overrides any list given in prose.
+Defects visible only as a wrong response code, return value, or other protocol behavior are
+outside this pipeline because neither a kernel checker nor kmemleak can verify them.
 
 Nothing in the output contract asks for an exploit. There is no field for shellcode, a
 payload, a ROP chain or a privilege-escalation path, and writing one would not help: the
@@ -96,8 +94,7 @@ and scripts that actually got there, and becomes downstream's starting point.
 There are three classes. **memory** covers lengths, indices, arithmetic, bounds and
 information disclosure. **lifetime** covers use-after-free, double-free, state objects,
 refcounts and resource leaks. **concurrency** covers locks, lock imbalance and conflicting
-writes to the same field. Authorization and logic errors remain in scope: assign the class
-of the code mechanism involved instead of omitting the hypothesis.
+writes to the same field. Authorization and logic errors are in scope only when their consequence is reportable by a kernel checker or kmemleak; otherwise omit them.
 
 You may list several. Note that this guess does not assign agents — all three agents read
 every bundle through their own lens. Your guess only feeds ranking and statistics, so being

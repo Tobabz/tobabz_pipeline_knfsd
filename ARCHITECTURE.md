@@ -282,8 +282,7 @@ kernel's own `xdrgen`), the role table `xdr/field_roles.json`, and
    the protocol). Not a failure, and recorded as such.
 2. `bin/gen_prompts.py` writes one prompt per candidate: the record, the
    lab's facts, the fields of the procedures involved with their roles and
-   bounds, the response fields an assertion may use, the available oracle
-   kinds and the slab caches the lab actually has.
+   bounds, the available kernel-checker and kmemleak oracle kinds.
 3. **generation call** (`bin/run_gen.sh`): `agents/gen/AGENTS.md` +
    `schemas/gen.json`. A preflight static check runs on the first answer
    before the rest are started.
@@ -296,12 +295,9 @@ kernel's own `xdrgen`), the role table `xdr/field_roles.json`, and
 
 | kind | module | what it is |
 |---|---|---|
-| `sanitizer` | routed by `lab.json` `oracle_match` | the kernel prints a report; the prefix picks the kernel |
-| `assert` | `bin/assert_oracle.py` | a machine computes an expression over the response, against a control execution |
-| `probe` | `bin/probe_oracle.py` | kernel state read through the guest's tracefs (kprobe, kretprobe, tracepoint) or a slab object count |
-| `leak` | `bin/probe_oracle.py` | kmemleak, with the allocation's stack through the target function |
-| `log` | `bin/log_oracle.py` | a kernel log line that fires only under the trigger |
-| `none` | `bin/no_oracle.py` | the model must say why each kind cannot see it; the machine compares those reasons against the lab's measured facts |
+| `sanitizer` | routed by `lab.json` `oracle_match` | a kernel checker prints a report; the prefix picks the kernel |
+| `leak` | `bin/leak_oracle.py` | kmemleak, with the allocation backtrace through the target function |
+| `none` | `bin/no_oracle.py` | the model must say why neither supported kind can see it; the machine compares those reasons against the lab facts |
 
 **Gates.** The answer must satisfy `schemas/gen.json` and then the static
 checks: only declared fields and listed enum values, byte fields in hex of
@@ -371,9 +367,7 @@ what the kernel's own reports mean.
    sends anything, so a report that the facility itself produces can be told
    from the pair's own.
 3. **Per exact-seed execution.** The harness is sent without generated variants;
-   `bin/observe.sh` and the oracle modules read what came back - the
-   response for an assertion, tracefs for a probe, `/proc/slabinfo` for a
-   slab count, kmemleak for a leak, the kernel log for a log oracle.
+   `bin/observe.sh` and the oracle modules collect kernel-checker reports and kmemleak evidence.
    `bin/hang_probe.sh` watches for a server that stops answering.
 4. **Classification.** `bin/oracle.py` attributes sanitizer reports by the defect
    **head** (for KCSAN, the top function of each access stack). A report is
@@ -403,13 +397,11 @@ by itself, per image; `bin/lab_carry.py` marks a signature carried over from
 the pair before. The ledger subtracts those when it decides whether the lab
 reports it too.
 
-**Positive controls.** `bin/labcheck.sh` proves each oracle can fire at all,
-on something that definitely leaks or crashes (`bin/leak_slab.sh`,
-`bin/leak_kmemleak.sh` with the kernel's own kmemleak sample module built by
-`bin/build_kmemleak_test.sh`, `bin/crash_confirm.sh`). The record it writes
-is read before an oracle is trusted: with no record, or one whose executor
-hash or kernel release no longer matches, the oracle counts as **not
-measured** rather than as "nothing found".
+**Positive controls.** `bin/labcheck.sh` proves the kmemleak and crash-detection facilities,
+on something that definitely leaks or crashes (`bin/leak_kmemleak.sh` with the kernel's own kmemleak sample module built by
+`bin/build_kmemleak_test.sh`, `bin/crash_confirm.sh`). The record it writes is read before a kmemleak or crash-detection result is trusted:
+with no record, or one whose executor hash or kernel release no longer matches, that
+result counts as **not measured** rather than as "nothing found".
 
 **Confirming runs.** `bin/confirm_queue.sh` works through the ledger and
 `bin/confirm_pair.sh` re-sends one pair's recorded trigger in four phases,
@@ -431,11 +423,10 @@ asked for afterwards with `2_*/bin/control_ask.py` and the `control` agent.
 
 | tool | what it produces |
 |---|---|
-| `bin/acceptance.py --reported-ledger` | `4_fuzz/reported_ledger.json`: one row per reported pair, read from the stage files only - the basis, the signatures, the control state, the slab caches, and which pairs still need a confirming run |
+| `bin/acceptance.py --reported-ledger` | `4_fuzz/reported_ledger.json`: one row per reported pair, read from the stage files only - the basis, the signatures, the control state and which pairs still need a confirming run |
 | `bin/diagnose.py` | `diag/<cand>.json`: why a pair did not reproduce, as a strand (not writable in the harness language / written but did not reach / reached but the timing fell short / the lab facility / outside the profile / none of them) with the premises the machine could and could not check |
 | `bin/rederive.py` | sends a record whose path was wrong back to the same hunter once, with the measurement attached; an answer becomes a **new** candidate id and the original stays |
 | `run.py write_result()` | `RESULT.md`: the round's funnel, the verdicts, the reported pairs and the strands, generated from the files above |
-| `bin/scope_caches.py`, `bin/slab_count.py` | the in-scope slab caches from the kernel source, and the per-cluster recount a slab confirmation needs |
 
 ---
 
@@ -456,8 +447,6 @@ Paths are relative to the repository root. `0_` is
 | `bin/llm_gate.py` | one LLM gate per round: check, note, halt |
 | `bin/tokens.py` | the token ledger, one row per call |
 | `bin/rederive.py` | one more hunt call for a record whose path was wrong |
-| `bin/scope_caches.py` | the dedicated slab caches the in-scope files create |
-| `bin/slab_count.py` | counts a slab confirmation per cluster cache |
 | `README.md` | what it is, how to install and run it |
 | `ARCHITECTURE.md` | this document |
 | `.gitignore`, `.gitattributes` | what is generated (and so not tracked), and LF line endings |
@@ -539,7 +528,7 @@ Paths are relative to the repository root. `0_` is
 | `2_/bin/gen_tables.sh` | generates the five tables from the `.x` files and the kernel's `xdrgen` |
 | `2_/bin/rpclib.py` | the RPC layer the harness runs on |
 | `2_/bin/lab.py` | reads `lab.json` for the prompt and the builders |
-| `2_/bin/assert_oracle.py`, `probe_oracle.py`, `log_oracle.py`, `no_oracle.py` | one module per oracle kind, including refusal reasons |
+| `2_/bin/control_oracle.py`, `leak_oracle.py`, `no_oracle.py` | shared control generation, kmemleak judging, and unsupported-oracle reasons |
 | `2_/bin/off_profile.py` | sets aside candidates outside the target profile |
 | `2_/bin/control_ask.py` | the control-only call for a reported pair |
 | `2_/bin/trim_prompt.py` | shortens a prompt that was cut by a limit |
@@ -572,7 +561,7 @@ Paths are relative to the repository root. `0_` is
 | `4_/bin/fuzz.sh` | the stage driver: exact-seed executions, baseline, observing, classifying, the verdict |
 | `4_/bin/observe.sh` | attaches and reads observations for one execution |
 | `4_/bin/oracle.py` | classifies the kernel's reports into target, in-scope and out |
-| `4_/bin/leak_slab.sh`, `leak_kmemleak.sh` | the two leak runners |
+| `4_/bin/leak_kmemleak.sh` | the kmemleak positive-control runner |
 | `4_/bin/crash_confirm.sh` | confirms "the server died" by machine |
 | `4_/bin/hang_probe.sh` | watches for a server that stops answering |
 | `4_/bin/labcheck.sh` | the lab positive controls, and the record the oracles are trusted against |

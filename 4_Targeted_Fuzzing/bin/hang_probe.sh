@@ -53,7 +53,7 @@ hits=$(grep -cE 'hung_task|INFO: task .* blocked|soft lockup|hard LOCKUP|rcu[_:]
          "$D/hang.dmesg.txt" 2>/dev/null || true)
 hits="${hits:-0}"
 
-if python3 "$S2/bin/assert_oracle.py" --control-seed "$H" "$D/seed.json" \
+if python3 "$S2/bin/control_oracle.py" --control-seed "$H" "$D/seed.json" \
      "$D/hang.control.seed.json" >/dev/null 2>&1; then
   :
 else

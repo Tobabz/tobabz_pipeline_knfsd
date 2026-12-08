@@ -66,6 +66,7 @@ def normalize(card):
         return []
     changes = []
     card.setdefault("non_remote_premises", [])
+    card.setdefault("race_consequence", None)
     loc, tp, entry = (card.get("location") or {}, card.get("trigger_point") or {},
                       card.get("entry") or {})
     old_fn = str(loc.get("function") or "")
@@ -216,6 +217,8 @@ def validate(card, _normalized=False):
         if not step or field not in fields:
             bad.append(f"[path_gate_controller] gate {no} names missing request_sketch "
                        f"step/field {step}:{field!r}")
+    if loc.get("class") == "concurrency" and not str(card.get("race_consequence") or "").strip():
+        bad.append("[race_consequence] concurrency cards must name the damaging memory or state consequence")
     premises = card.get("non_remote_premises") or []
     unknown = sorted(set(premises) - NON_REMOTE)
     if len(premises) != len(set(premises)):

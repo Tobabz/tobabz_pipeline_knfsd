@@ -177,49 +177,19 @@ def _norm_pred(s):
     return " ".join(_RE_PATH_HEAD.sub("", str(s or "")).split())
 
 
-def scope_caches(rd):
-    p = pathlib.Path(rd) / "4_fuzz/scope_caches.json"
-    if not p.is_file():
-        return set()
-    try:
-        return set((json.loads(p.read_text()) or {}).get("caches") or [])
-    except Exception:
-        return set()
-
-
-def leak_where(r, dedi):
+def leak_where(r):
     fr = _mod_frames(r)
     if fr:
         return ("backtrace", ">".join(fr))
-    cs = [c for c in (r.get("caches") or []) if c.get("grows_with_repeat")]
-    if not cs:
-        cs = list(r.get("caches") or [])
-    names = sorted({str(c.get("cache")) for c in cs})
-    hit = [c for c in names if c in dedi]
-    if hit:
-        return ("dedicated cache", ",".join(hit))
-    return (None, "only shared or other-subsystem caches grew (%s)" % ",".join(names))
+    return (None, "the kmemleak report has no in-scope allocation frame")
 
 
 def sig_of(r):
     k = str(r.get("oracle_kind") or "sanitizer")
     head = str(r.get("head") or "")
-    if k == "assert":
-        return "ASSERT:" + _norm_pred(r.get("predicate") or head)
-    if k in ("probe", "log"):
-        where = (r.get("attach")
-                 or ("step%s" % r.get("step") if r.get("step") is not None
-                     else ""))
-        return "%s:%s@%s" % (k.upper(), r.get("predicate") or head, where)
-    if k in ("leak", "leak_slab"):
+    if k == "leak":
         fr = _mod_frames(r)
-        if fr:
-            return "LEAK:" + ">".join(fr)
-        cs = sorted({str(c.get("cache")) for c in (r.get("caches") or [])
-                     if c.get("grows_with_repeat")})
-        if not cs:
-            cs = sorted({str(c.get("cache")) for c in (r.get("caches") or [])})
-        return "SLAB:" + ",".join(cs)
+        return "LEAK:" + ">".join(fr)
     if "KCSAN" in head:
         m = _RE_RACE.search(head)
         if m:
@@ -318,7 +288,6 @@ def evidence_of(rd, cid):
                                and not _base_dirty and not _base_short)
         _fresh_clean = bool(
             cf.get("per_run_reboot") and _own_base_clean
-            and cf.get("basis") != "slab"
             and (cf.get("notraffic_runs") or 0) > 0
             and not (cf.get("notraffic_reported") or 0))
         if _san_only and cf and not _running:
@@ -368,8 +337,6 @@ def evidence_of(rd, cid):
                 pass
             if cf.get("notraffic_reported"):
                 _w.append("it fired under no traffic too (the lab produces it)")
-            elif cf.get("basis") == "slab":
-                pass
             elif ((cf.get("notraffic_runs") or 0)
                   < (cf.get("trigger_runs") or 3)):
                 _w.append("ran only %s/%s of the no-traffic runs"
@@ -404,20 +371,6 @@ def evidence_of(rd, cid):
             _conf = "pending(an old record - the AFILE bin)"
             _san_why = ("it is a run that emptied AFILE at every phase - the trigger is "
                         "at most 1/N and the 0/N of the earlier phase was erased")
-        if cf and not _running and cf.get("basis") == "slab":
-            if cf.get("slab_no_target"):
-                _conf = "signal only(no location)"
-            elif cf.get("slab_uncountable"):
-                _conf = "pending(an old record - the slab cache)"
-                _san_why = ("the leakslab of that run was overwritten, so the cluster's caches cannot be counted "
-                            " - it is a place to run again")
-        if cf and not _running and (cf.get("notraffic_reported") or 0) and any(
-                str(h).startswith(("PROBE", "LOG"))
-                for h in (cf.get("notraffic_heads") or [])):
-            _conf = "not confirmed(it fired under no traffic too - the lab produces it)"
-            _san_why = ("the no-traffic window: "
-                        + "; ".join(str(h) for h in
-                                    (cf.get("notraffic_heads") or []))[:200])
         _lsk = (cf.get("leak_same_key") or []) if cf else []
         if _lsk and not _running and not (_san_only                                          or cf.get("sanitizer_only")):
             _lph = [str(x.get("phase")) for x in _lsk]
@@ -433,24 +386,15 @@ def evidence_of(rd, cid):
                 "the same signature as the trigger was left in %s %s(%s)"
                 % (x.get("phase"), x.get("i"), x.get("kind"))
                 for x in _lsk)[:200]
-        _ssk = ((cf.get("slab_confirm") or {}).get("skipped") or 0) if cf else 0
-        if cf and str(cf.get("basis")) not in ("slab", "none"):
-            _ssk = 0
         if cf and not _running and ((cf.get("unmeasured") or 0)
                                     or cf.get("unjudged_phases")
-                                    or cf.get("notraffic_unmeasured")
-                                    or _ssk):
+                                    or cf.get("notraffic_unmeasured")):
             _conf = "pending(not measured - a place to run again)"
             _unjp = cf.get("unjudged_phases") or {}
             _san_why = ("not measured in %s phases: %s"
                         % ((cf.get("unmeasured") or sum(
-                            len(v) for v in _unjp.values()) or _ssk),
+                            len(v) for v in _unjp.values())),
                            "; ".join((cf.get("unmeasured_why") or [])
-                                     + (["skipped the slab phase %d - %s"
-                                         % (_ssk,
-                                            (cf.get("slab_confirm") or {})
-                                            .get("skipped_why") or "")]
-                                        if _ssk else [])
                                      + ["no traffic %s" % x for x in
                                         (cf.get("notraffic_unmeasured") or [])
                                         if ("no traffic %s" % x) not in
@@ -460,8 +404,8 @@ def evidence_of(rd, cid):
                                % (k, "·".join(str(x) for x in v))
                                for k, v in sorted(_unjp.items())])[:200]))
         _lk = [r for r in tr
-               if str(r.get("oracle_kind") or "") in ("leak", "leak_slab")]
-        _where = [leak_where(r, scope_caches(rd)) for r in _lk]
+               if str(r.get("oracle_kind") or "") == "leak"]
+        _where = [leak_where(r) for r in _lk]
         _has_where = any(w[0] for w in _where)
         if (_lk and len(_lk) == len(tr) and not _has_where
                 and str(_conf).startswith("confirmed")):
@@ -481,12 +425,9 @@ def evidence_of(rd, cid):
                 if _c.get("args") or _c.get("slots") or _c.get("repeat") is not None:
                     _declared_now = True
         _sigs = sorted({sig_of(r) for r in tr})
-        _caches = sorted({str(c.get("cache"))
-                          for r in tr for c in (r.get("caches") or [])
-                          if c.get("grows_with_repeat")})
         out.append({
             "pair": f"{_cid}.{bits[1]}", "kernel": bits[1],
-            "cand_id": _cid, "sigs": _sigs, "slab_caches": _caches,
+            "cand_id": _cid, "sigs": _sigs,
             "oracles": sorted({str(r.get("oracle_kind") or "sanitizer") for r in tr}),
             "grades": grades,
             "grade": next((g for g in GRADES if g in grades), None),
@@ -511,27 +452,12 @@ def evidence_of(rd, cid):
             "basis": cf.get("basis"),
             "trigger": (f"{cf.get('trigger_reported')}/{cf.get('trigger_runs')}"
                         if cf.get("trigger_runs") else None),
-            "control": ("slab not measured" if cf.get("basis") == "slab"
-                        else (f"{cf.get('control_reported')}/{cf.get('control_runs')}"
-                              if cf.get("control_runs") else None)),
-            "control_evidence": (
-                ("the control inside leak_slab - the cluster caches counted %s/%s (%s)"
-                 % ((cf.get("slab_confirm") or {}).get("counted"),
-                    cf.get("trigger_runs"),
-                    ",".join((cf.get("slab_confirm") or {}).get("targets") or [])
-                    or "no cache that can be counted"))
-                if cf.get("basis") == "slab" and (cf.get("slab_confirm") or {}).get("rule")
-                else ("the control inside leak_slab was quiet %s/%s"
-                      % (cf.get("trigger_reported"), cf.get("trigger_runs"))
-                      if cf.get("basis") == "slab" and cf.get("trigger_runs")
-                      else "")),
-            "notraffic": ("slab not measured" if cf.get("basis") == "slab"
-                          else (f"{cf.get('notraffic_reported')}/{cf.get('notraffic_runs')}"
-                                if cf.get("notraffic_runs") else None)),
-            "harness_alone": ("slab not measured" if cf.get("basis") == "slab"
-                              else (f"{cf.get('harness_alone')}/"
-                                    f"{cf.get('harness_alone_runs')}"
-                                    if cf.get("harness_alone_runs") else None)),
+            "control": (f"{cf.get('control_reported')}/{cf.get('control_runs')}"
+                        if cf.get("control_runs") else None),
+            "notraffic": (f"{cf.get('notraffic_reported')}/{cf.get('notraffic_runs')}"
+                          if cf.get("notraffic_runs") else None),
+            "harness_alone": (f"{cf.get('harness_alone')}/{cf.get('harness_alone_runs')}"
+                              if cf.get("harness_alone_runs") else None),
             "baseline_overlap": bool(cf.get("baseline_overlap")),
             "not_confirmed_why": (
                 "" if str(_conf).startswith("confirmed") else
@@ -550,8 +476,8 @@ def evidence_of(rd, cid):
                        else ("the lab reports it too" if _lab_also else "other")))))))),
             "file": (cand_files(rd).get(_cid)
                      or cand_files(rd).get(str(cid)) or ""),
-            "grade_why": ("no location (a leak that fired on a slab count - there is no allocation stack)"
-                          if _caches and not grades else ""),
+            "grade_why": ("no location (the kmemleak report has no in-scope allocation frame)"
+                          if _lk and not _has_where else ""),
             "how": "only the verdict was written again" if d.get("judge_note") else "a measurement",
             "lab_version": st.get("lab_version"),
             "stamp_kept": st.get("stamp_kept") or None,
@@ -600,12 +526,6 @@ def reported_ledger(rd):
             _pr = dict(r, from_prev=True,
                        last_verdict=(f"{_v}(measured again)" if _v
                                      else "no verdict file"))
-            if _pr.get("basis") == "slab":
-                _pr["control"] = "slab not measured"
-                _pr.setdefault("control_evidence",
-                               "the control inside leak_slab was quiet %s/%s"
-                               % (str(_pr.get("trigger") or "?/?").split("/")[0],
-                                  str(_pr.get("trigger") or "?/?").split("/")[-1]))
             rows.append(_pr)
             _have.add(pair)
     rows.sort(key=lambda r: str(r.get("pair")))
@@ -836,7 +756,7 @@ def main(argv):
     save_cluster_ids(rd, cls)
     hdr = ("pair", "cluster", "the last verdict", "oracle", "grade", "the control used", "reproduction",
            "control", "times the control ran", "no traffic", "alone", "lab too", "verdict", "procedure",
-           "why it is not confirmed", "scope", "slab cache", "reverting")
+           "why it is not confirmed", "scope", "reverting")
     print(" | ".join(hdr))
     for r in rows:
         cf = r.get("control_kind") or "none"
@@ -851,10 +771,8 @@ def main(argv):
             ",".join(r.get("oracles") or []) or "-",
             r.get("grade") or (r.get("grade_why") or "-"), cf,
             str(r.get("trigger") or "-"), str(r.get("control") or "-"),
-            ("slab not measured" if r.get("basis") == "slab"
-             else (f"{r.get('control_ran')}/"
-                   f"{str(r.get('control') or '0/0').split('/')[-1]}"
-                   if r.get("control_ran") is not None else "not written down")),
+            ((f"{r.get('control_ran')}/{str(r.get('control') or '0/0').split('/')[-1]}"
+             if r.get("control_ran") is not None else "not written down")),
             str(r.get("notraffic") or "-"),
             str(r.get("harness_alone") or "-"),
             "yes" if r.get("lab_also") else "-",
@@ -863,7 +781,6 @@ def main(argv):
             r.get("not_confirmed_why") or "-",
             ("in scope" if (_pf and str(r.get("file") or "").startswith(_pf))
              else "out of scope"),
-            ",".join(r.get("slab_caches") or []) or "-",
             (r.get("per_run") or "-")
             + (" · " + r["order"] if r.get("order") else "")]))
     print("")

@@ -138,13 +138,6 @@ Give it again. The rules are as they were at the start, with the following added
   **Do not give an answer you have already given.** Every previous attempt is written above, with its result.
   Tell apart whether it was `expect_reply` that was wrong or the identity, connection or value.
 
-  **Do not change the arguments of an oracle step (`oracle_steps`).** That step's response is what the oracle
-  judges and it is already left out of the path check. Even if it looks as though it was caught there, that is
-  not a failure - the kernel may have **refused it correctly**, and that is a refutation, which is
-  **an outcome**. Shaking that step's value until the forbidden response comes out makes the verdict false
- .
-    If another step of the same identity succeeded and only one step was blocked, it is that step's identity, connection or value.
-    If it was refused at the RPC level, that identity cannot reach the service - look at src and port again.
   If a field the builder filled is written above, that is a field you left out. Write it yourself this time.
   Read again what position the record gives the attacker. If `impact` and `preconditions` say
     "export-authorized", the attacker is inside the export too.

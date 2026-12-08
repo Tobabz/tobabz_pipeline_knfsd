@@ -10,7 +10,7 @@ stage's files, so a round can be stopped and resumed.
 |---|---|---|
 | S0 | Attack-surface map: CodeQL call graph + gcov reach measured from live traffic | `0_Pipeline_Preparation/bin/01_config.sh` … `10_evidence.sh` |
 | S1 | LLM triage + hunter agents propose candidate defects over the map; a pool merges and machine-checks them | `1_LLM_With_Static_Analyzer/bin/run_s1.sh` |
-| S2 | LLM writes one exact harness, seed, and control per candidate, with an oracle (assert, probe, log, leak, sanitizer) | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
+| S2 | LLM writes one exact harness, seed, and control per candidate, with a kernel-checker or kmemleak oracle | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
 | S3 | Runs each harness on an isolated gcov worker; requires the expected function order and immutable trigger line in one execution | `3_LLM_Product_Testing/bin/gate.sh` |
 | S4 | Runs the exact S2 seed on KASAN / KCSAN / KMSAN kernels, judges reports, and checks controls | `4_Targeted_Fuzzing/bin/fuzz.sh` |
 
@@ -63,8 +63,7 @@ $S2/bin/build_kernel.sh kmsan
 vm/run-lab.sh down gcov
 for k in kasan kcsan; do vm/run-lab.sh up $k; vm/fixture.sh $k; bin/lab_evidence.sh $k; done
 ../4_Targeted_Fuzzing/bin/build_kmemleak_test.sh kasan
-../4_Targeted_Fuzzing/bin/labcheck.sh kasan all          # oracle positive controls
-../4_Targeted_Fuzzing/bin/labcheck.sh kcsan leak_slab
+../4_Targeted_Fuzzing/bin/labcheck.sh kasan all          # kmemleak + crash-detection controls
 ```
 
 KMSAN runs as a separate phase (it does not fit next to the others):
@@ -73,11 +72,10 @@ KMSAN runs as a separate phase (it does not fit next to the others):
 cd 0_Pipeline_Preparation
 vm/run-lab.sh down all && vm/run-lab.sh up kmsan
 vm/fixture.sh kmsan && bin/lab_evidence.sh kmsan
-../4_Targeted_Fuzzing/bin/labcheck.sh kmsan leak_slab
 ```
 
-An oracle without its `labcheck` record counts as *not measured*, not as
-*nothing found*.
+A kmemleak oracle without its KASAN `labcheck` record counts as *not measured*, not as
+*nothing found*. Kernel-checker routing is recorded by `bin/lab_evidence.sh`.
 
 ## S0 map
 

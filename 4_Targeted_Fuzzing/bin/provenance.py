@@ -11,7 +11,6 @@ ROOT = S4.parent
 BUILDER_PARTS = (
     "bin/fuzz.sh",
     "bin/oracle.py",
-    "bin/leak_slab.sh",
 )
 
 

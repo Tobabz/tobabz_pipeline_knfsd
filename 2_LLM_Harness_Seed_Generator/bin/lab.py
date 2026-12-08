@@ -38,21 +38,6 @@ def kernel_enabled(name, d=None):
     return bool(k.get("enabled", True))
 
 
-ASSERT_KERNEL_ORDER = ("kasan", "kcsan")
-
-
-def assert_kernel(d=None):
-    ks = (d or load()).get("kernels") or {}
-    live = [n for n in ASSERT_KERNEL_ORDER
-            if ks.get(n) and not ks[n].get("gcov") and ks[n].get("enabled", True)]
-    if live:
-        return live[0]
-    for n, k in sorted(ks.items()):
-        if not k.get("gcov") and k.get("enabled", True):
-            return n
-    return None
-
-
 def leak_kernel(d=None):
     ks = (d or load()).get("kernels") or {}
     for n, k in sorted(ks.items()):
@@ -71,13 +56,6 @@ def oracle_kernels(oracles):
                 need.add(lk)
             else:
                 unknown.append("leak (no lab has kmemleak)")
-            continue
-        if (o.get("kind") or "") in ("assert", "probe"):
-            a = assert_kernel()
-            if a:
-                need.add(a)
-            else:
-                unknown.append(f"assert (there is no lab to run it on): {o.get('predicate')}")
             continue
         if (o.get("kind") or "") != "sanitizer":
             continue

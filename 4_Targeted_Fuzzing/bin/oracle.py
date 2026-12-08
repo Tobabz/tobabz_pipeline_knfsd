@@ -309,7 +309,7 @@ def result_background_reports(result, background_heads, known_benign=None):
 
 def result_attribution(result, background_heads, known_benign=None):
     if result_target_reports(result, background_heads, known_benign) or any(
-            r.get("verdict") == "reported" for r in (result.get("assert_reports") or [])):
+            r.get("verdict") == "reported" for r in (result.get("leak_reports") or [])):
         return "target"
     if result_in_scope_reports(result, background_heads, known_benign):
         return "in_scope"
@@ -576,39 +576,6 @@ def result_target_fns(harness, prefixes=()):
     return out
 
 
-def slab_target_match(report, target_reports):
-    sizes = {int(row["size"]) for row in target_reports
-             if row.get("oracle_kind") == "leak" and row.get("source") != "slab"
-             and isinstance(row.get("size"), int)}
-
-    def cache_size(name):
-        matches = re.findall(r"-(\d+)([kK]?)(?=-|$)", str(name or ""))
-        return (int(matches[-1][0]) * (1024 if matches[-1][1] else 1)) \
-            if matches else None
-
-    matches = [row for row in (report.get("caches") or [])
-               if row.get("named_in_spec") or cache_size(row.get("cache")) in sizes]
-    if not matches:
-        return [], None
-    why = ("named in card/oracle allocation specification"
-           if any(row.get("named_in_spec") for row in matches)
-           else "cache size matches a target kmemleak backtrace object")
-    return matches, why
-
-
-def _probe_problem(row):
-    if row.get("oracle_kind") != "probe" or row.get("verdict") != "reported":
-        return ""
-    try:
-        if str(S2 / "bin") not in sys.path:
-            sys.path.insert(0, str(S2 / "bin"))
-        import probe_oracle
-        return probe_oracle.pair_observation_problem(
-            row.get("trigger") or {}, row.get("control") or {})
-    except Exception as e:
-        return f"the probe observations could not be validated: {type(e).__name__}: {e}"
-
-
 def rejudge_result(result, harness, background_heads, scope=None, prefixes=(),
                    known_benign=None):
     d = copy.deepcopy(result)
@@ -627,31 +594,10 @@ def rejudge_result(result, harness, background_heads, scope=None, prefixes=(),
             seen.add(ident)
             rows.append(_reclassify_report(report, tgt, scope, original_kind))
 
-    judged, bad_probe = [], []
-    for row in d.get("assert_judged") or []:
-        row = copy.deepcopy(row)
-        problem = _probe_problem(row)
-        if problem:
-            row["verdict"] = "unjudged"
-            row["why"] = problem
-            bad_probe.append((row.get("n"), row.get("trial"), problem))
-        judged.append(row)
-    d["assert_judged"] = judged
-    d["assert_reports"] = [r for r in judged if r.get("verdict") == "reported"]
-    if bad_probe:
-        bad_keys = {(n, trial) for n, trial, _why in bad_probe}
-        kept, removed = [], []
-        for r in rows:
-            if r.get("oracle_kind") == "probe" and \
-                    (r.get("mutation"), r.get("trial")) in bad_keys:
-                removed.append(r)
-            else:
-                kept.append(r)
-        rows = kept
-        d["indeterminate_reports"] = removed
-        if isinstance(d.get("afile_confirm"), dict):
-            d["afile_confirm"]["verdict"] = "not measured(a place to run again)"
-            d["afile_confirm"]["why"] = bad_probe[0][2]
+    judged = [copy.deepcopy(row) for row in (d.get("leak_judged") or [])
+              if row.get("oracle_kind") == "leak"]
+    d["leak_judged"] = judged
+    d["leak_reports"] = [r for r in judged if r.get("verdict") == "reported"]
 
     for key in REPORT_KEYS:
         d[key] = []
@@ -690,10 +636,6 @@ def rejudge_result(result, harness, background_heads, scope=None, prefixes=(),
                if k == "leak" else "the defect head matches the candidate target")
             for k, n in sorted(kinds.items())) + \
             ". Whether it is a vulnerability is for a person to say."
-    elif bad_probe:
-        d["verdict"] = "unjudged"
-        d["run_state"] = "oracle indeterminate"
-        d["verdict_why"] = bad_probe[0][2]
     elif d.get("verdict") in ("reported", "oracle_hit"):
         d["verdict"] = "not_reproduced"
         d["verdict_why"] = (

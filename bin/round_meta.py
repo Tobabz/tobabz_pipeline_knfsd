@@ -329,7 +329,7 @@ def _candidate_outcome(rd, cid, candidate, verdicts, unverifiable, given_up,
         return 2, "machine_dropped", "s4", {
             "reason": "S4 marked reported, but only background reports were present",
             "machine_reasons": [{"stage": "s4", "source": "4_fuzz/fuzz",
-                                 "kind": "background_only", "reason": "no target/assert report"}],
+                                 "kind": "background_only", "reason": "no target checker or kmemleak report"}],
             "pipeline_cause": False, "s3": s3_state,
         }
     if reach and (reach.get("gate") in ("pass", "order_unconfirmed") or reach.get("strong_signal")):

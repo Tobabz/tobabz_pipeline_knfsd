@@ -9,7 +9,7 @@ S3="${S3:-$ROOT/3_LLM_Product_Testing}"
 KERNEL="${1:-}"
 WHICH="${2:-all}"
 case "$KERNEL" in gcov|kasan|kcsan|kmsan) ;; *)
-  echo "usage: labcheck.sh <gcov|kasan|kcsan|kmsan> [leak_slab|crash_confirm|all]" >&2
+  echo "usage: labcheck.sh <gcov|kasan|kcsan|kmsan> [leak_kmemleak|crash_confirm|all]" >&2
   exit 2;; esac
 
 export LAB_JSON="${LAB_JSON:-$PREP/lab.json}"
@@ -91,115 +91,6 @@ PY
   local st=$?
   [ "$st" = 0 ] || { echo "  !! could not write the lab check record (the gate does not open)"; return 1; }
   [ -s "$EV/$1.$TAG.labcheck.json" ] || { echo "  !! the lab check record is empty"; return 1; }
-}
-
-check_leak_slab() {
-  echo "== leak_slab - the positive control (holding files open to grow dentry and inode)"
-  . "$S4/bin/leak_slab.sh"
-  local W="$OBSDIR/labcheck.$KERNEL.slab"
-  srv 'sudo pkill -f "/tmp/labcheck.slab/" || true' </dev/null >/dev/null 2>&1
-  srv 'sudo rm -rf /tmp/labcheck.slab /tmp/labcheck.slab.*; mkdir -p /tmp/labcheck.slab; ls -1 /tmp/labcheck.slab | wc -l' </dev/null 2>/dev/null | sed 's/^/    the file count after emptying it: /'
-  local _prev=-1 _now_f _i
-  for _i in $(seq 8); do
-    _now_f=$(srv "awk '\$1==\"filp\"{print \$2}' /proc/slabinfo 2>/dev/null || sudo awk '\$1==\"filp\"{print \$2}' /proc/slabinfo" </dev/null 2>/dev/null | tr -d ' \r' | head -1)
-    [ -n "${_now_f:-}" ] || break
-    if [ "$_prev" != -1 ]; then
-      if [ "$((_prev - _now_f))" -lt 200 ] && [ "$((_now_f - _prev))" -lt 200 ]; then
-        echo "    the reclaim has stopped (filp $_now_f)"
-        break
-      fi
-    fi
-    _prev="$_now_f"
-    sleep 3
-  done
-  ls_drop
-  if ! ls_read "$W.base.txt"; then
-    echo "  !! could not read /proc/slabinfo (see sudo)"
-    write_ev leak_slab fail "could not read slabinfo" '{}'
-    return 1
-  fi
-  echo "  read the baseline ($(wc -l < "$W.base.txt") lines)"
-  ls_hold() {
-    srv "sudo rm -f /tmp/labcheck.slab/.ready_$1; sudo setsid python3 -c \"
-import resource, sys, time
-_s, _h = resource.getrlimit(resource.RLIMIT_NOFILE)
-resource.setrlimit(resource.RLIMIT_NOFILE, (_h, _h))
-p, n = sys.argv[1], int(sys.argv[2])
-fs = [open('/tmp/labcheck.slab/%s%d' % (p, i), 'w') for i in range(n)]
-open('/tmp/labcheck.slab/.ready_%s' % p, 'w').write(str(len(fs)))
-time.sleep(600)
-\" $1 $2 >/dev/null 2>&1 & echo ok" </dev/null >/dev/null 2>&1
-    local i have=""
-    for i in $(seq 150); do
-      have=$(srv "cat /tmp/labcheck.slab/.ready_$1 2>/dev/null" </dev/null 2>/dev/null | tr -d ' \r\n')
-      [ -n "$have" ] && break
-      sleep 2
-    done
-    echo "    load $1: held ${have:-0}/$2 of them open (the marker)"
-    [ "${have:-0}" = "$2" ]
-  }
-  ls_hold f 2000
-  ls_read "$W.t1.txt" || true
-  ls_hold g 6000
-  ls_read "$W.t2.txt" || true
-  ls_drop
-  ls_read "$W.t3.txt" || true
-  local NUM
-  NUM=$(python3 - "$W" <<'PY'
-import json, pathlib, sys
-w = sys.argv[1]
-
-
-def objs(p):
-    d = {}
-    try:
-        t = pathlib.Path(p).read_text(errors="replace")
-    except OSError:
-        return d
-    for line in t.split("\n"):
-        f = line.split()
-        if len(f) < 3 or line.startswith(("#", "slabinfo")):
-            continue
-        try:
-            d[f[0]] = int(f[1])
-        except ValueError:
-            pass
-    return d
-
-
-b, t1, t2, t3 = (objs(f"{w}.{x}.txt") for x in ("base", "t1", "t2", "t3"))
-best = None
-for name in ("dentry", "inode_cache", "ext4_inode_cache", "filp",
-             "kmalloc-256", "kmalloc-192"):
-    if name not in b and name not in t2:
-        continue
-    d1 = t1.get(name, 0) - b.get(name, 0)
-    d2 = t2.get(name, 0) - b.get(name, 0)
-    d3 = (t3.get(name, 0) - b.get(name, 0)) if t3 else None
-    if best is None or d2 > best["delta_n2"]:
-        best = {"cache": name, "delta_n1": d1, "delta_n2": d2,
-                "delta_after_reclaim": d3}
-print(json.dumps({"read_lines": len(b), "signal": best}, ensure_ascii=False))
-PY
-)
-  echo "  the signal read: $NUM"
-  srv 'sudo pkill -f labcheck.slab; sudo rm -rf /tmp/labcheck.slab' </dev/null >/dev/null 2>&1
-  local GOOD
-  GOOD=$(printf '%s' "$NUM" | python3 -c "
-import json, sys
-d = json.load(sys.stdin)
-s = d.get('signal') or {}
-print(1 if (s.get('delta_n2', 0) > s.get('delta_n1', 0) > 100
-            and (s.get('delta_after_reclaim') is None
-                 or s['delta_after_reclaim'] > 100)) else 0)")
-  if [ "$GOOD" = 1 ]; then
-    echo "  (ok) read **something that grows with the repeat count and stays after a reclaim** under a known load"
-    write_ev leak_slab ok "the positive control: read the cache growing from 2,000 to 8,000 open files, and it stayed after a reclaim" "$NUM"
-    return 0
-  fi
-  echo "  !! saw no signal under a known load - the runner is not put into the pass"
-  write_ev leak_slab fail "saw no signal in the positive control" "$NUM"
-  return 1
 }
 
 check_crash_confirm() {
@@ -290,11 +181,9 @@ check_leak_kmemleak() {
 }
 
 case "$WHICH" in
-  leak_slab)     thrice check_leak_slab leak_slab && ok=$((ok+1)) || fail=$((fail+1));;
   leak_kmemleak) thrice check_leak_kmemleak leak_kmemleak && ok=$((ok+1)) || fail=$((fail+1));;
   crash_confirm) check_crash_confirm && ok=$((ok+1)) || fail=$((fail+1));;
   all)
-    thrice check_leak_slab     leak_slab     && ok=$((ok+1)) || fail=$((fail+1))
     thrice check_leak_kmemleak leak_kmemleak && ok=$((ok+1)) || fail=$((fail+1))
     check_crash_confirm && ok=$((ok+1)) || fail=$((fail+1));;
   *) echo "unknown runner: $WHICH" >&2; exit 2;;

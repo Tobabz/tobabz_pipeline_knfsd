@@ -12,9 +12,8 @@ _pspec = importlib.util.spec_from_file_location(
     "_s2_build_provenance", pathlib.Path(__file__).resolve().parent / "provenance.py")
 PROV = importlib.util.module_from_spec(_pspec)
 _pspec.loader.exec_module(PROV)
-import assert_oracle as ASSERT
-import probe_oracle as PROBE
-import log_oracle as LOGO
+import control_oracle as CONTROL
+import leak_oracle as LEAK
 import no_oracle as NOOR
 import seed as S
 import xdr
@@ -1115,21 +1114,6 @@ def check_contention(rec, g):
         f"sequence; do not add sleeps or fault injection to manufacture an overlap.")
 
 
-def check_oracle_steps(g, trig):
-    xs = g.get("oracle_steps")
-    if xs is None:
-        raise S.Bad("oracle_steps is missing - which step's response the oracle judges has to "
-                    "be written (an empty array if it is sanitizer only)")
-    out = []
-    for x in xs:
-        if not isinstance(x, int) or not (0 <= x < len(trig)):
-            raise S.Bad(f"oracle_steps: the number {x!r} is not in steps "
-                        f"({len(trig)} steps)")
-        if x not in out:
-            out.append(x)
-    return sorted(out)
-
-
 def _ctl_norm(c):
     c = dict(c or {})
     for key, name in (("args", "path"), ("slots", "name")):
@@ -1140,50 +1124,14 @@ def _ctl_norm(c):
     return c
 
 
-def assert_oracle_of(g):
-    o = g.get("oracle") or {}
-    c = _ctl_norm(o.get("control"))
-    return [{"kind": "assert", "step": o.get("step"), "field": o.get("field"),
-             "predicate": o.get("predicate"), "spec": o.get("spec"),
-             "control": c}]
-
-
-def probe_oracle_of(g):
-    o = g.get("oracle") or {}
-    return [{"kind": "probe", "attach": o.get("attach"),
-             "read": o.get("read") or [], "when": o.get("when"),
-             "predicate": o.get("predicate"), "spec": o.get("spec"),
-             "control": _ctl_norm(o.get("control"))}]
-
-
 def leak_oracle_of(g):
     o = g.get("oracle") or {}
     return [{"kind": "leak", "spec": o.get("spec"), "why": o.get("why"),
              "control": _ctl_norm(o.get("control"))}]
 
 
-def _op_names(harness, o, step_key, fixes, what):
-    def ops_at(i):
-        return [(x or {}).get("op") for x in
-                ((harness["steps"][i] or {}).get("ops") or [])] \
-            if isinstance(i, int) and 0 <= i < len(harness.get("steps") or []) else []
-
-    i = o.get(step_key)
-    ci = (o.get("control") or {}).get("step", i)
-    n = ASSERT.name_to_index(o, ops_at(i), ops_at(ci))
-    if n:
-        fixes.append(f"turned the op name of the {what} oracle into a number: {n} "
-                     f"(the ops of step {i} are {ops_at(i)}"
-                     + (f", and the control's step {ci} has {ops_at(ci)}" if ci != i else "") + ")")
-    return n
-
-
 def pick_oracle(rec, g):
     _k = ((g.get("oracle") or {}).get("kind") or "").strip().lower()
-    if _k == "assert":
-        return assert_oracle_of(g)
-    if _k == "probe":
-        return probe_oracle_of(g)
     if _k == "leak":
         return leak_oracle_of(g)
     want = ((g.get("oracle") or {}).get("sanitizer") or "").strip().upper()
@@ -1332,25 +1280,6 @@ def insert_op(gs, at, op, extra, g, blk, i):
                   for k, v in (extra or {}).items()]
     for row in gs.get("gate_fields") or []:
         row["field"] = shift(row.get("field"))
-    _or = g.get("oracle") or {}
-    if (_or.get("kind") or "") == "assert" and _or.get("step") == i and blk == "steps":
-        import re as _re
-
-        def _in_text(t):
-            return _re.sub(r"ops\[(\d+)\]",
-                           lambda m: f"ops[{int(m.group(1)) + (1 if int(m.group(1)) >= at else 0)}]",
-                           str(t or "")) if t else t
-
-        _or["field"] = _in_text(_or.get("field"))
-        _or["predicate"] = _in_text(_or.get("predicate"))
-        _c = _or.get("control") or {}
-        if (_c.get("args") or {}) and _c.get("step", _or.get("step")) == i:
-            _a = _c["args"]
-            _c["args"] = ([{"path": shift((x or {}).get("path")),
-                            "value": (x or {}).get("value")}
-                           for x in _a if isinstance(x, dict)]
-                          if isinstance(_a, list)
-                          else {shift(k): v for k, v in _a.items()})
 
 
 def _one_fs(gs):
@@ -1451,18 +1380,10 @@ def insert_steps(harness, sd, pos, hs, ss):
     def sh(x):
         return x + k if isinstance(x, int) and x >= pos else x
 
-    harness["oracle_steps"] = [sh(x) for x in (harness.get("oracle_steps") or [])]
     for _o in (harness.get("oracle") or []):
-        if (_o.get("kind") or "") == "probe":
-            _o["when"] = sh(_o.get("when"))
-            _c2 = _o.get("control") or {}
-            if isinstance(_c2.get("step"), int):
-                _c2["step"] = sh(_c2["step"])
-        if (_o.get("kind") or "") == "assert":
-            _o["step"] = sh(_o.get("step"))
-            _c = _o.get("control") or {}
-            if isinstance(_c.get("step"), int):
-                _c["step"] = sh(_c["step"])
+        _control = _o.get("control") or {}
+        if isinstance(_control.get("step"), int):
+            _control["step"] = sh(_control["step"])
     for rb in harness.get("repeat_blocks") or []:
         rb["from"], rb["to"] = sh(rb["from"]), sh(rb["to"])
     for c in harness.get("contend") or []:
@@ -1594,7 +1515,7 @@ def add_session(T, harness, sd, fixes):
             if S.nfs4_minor(tgt.get("prog") or "") >= 1
             else "SETCLIENTID→SETCLIENTID_CONFIRM")
     fixes.append(f"put the {k} session-setup steps ({what}) in front - the later step numbers were "
-                 f"pushed by {k} (oracle_steps, repeat_blocks and contend included)")
+                 f"pushed by {k} (repeat_blocks and contend included)")
     harness["steps_changed"] = list(harness.get("steps_changed") or []) + \
         [f"put {k} session-setup steps in front ({what})"]
 
@@ -1614,12 +1535,7 @@ def move_step(harness, sd, frm, to, fixes, why=""):
     def mv(x):
         return m.get(x, x) if isinstance(x, int) else x
 
-    harness["oracle_steps"] = sorted(
-        mv(x) for x in (harness.get("oracle_steps") or []))
     for _o in (harness.get("oracle") or []):
-        for _k in ("step", "when"):
-            if isinstance(_o.get(_k), int):
-                _o[_k] = mv(_o[_k])
         _c = _o.get("control") or {}
         if isinstance(_c.get("step"), int):
             _c["step"] = mv(_c["step"])
@@ -1964,7 +1880,6 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                       **({"ops": [{"op": o.get("op")} for o in t["ops"]]}
                          if t.get("ops") else {})}
                      for t in (g.get("teardown") or [])],
-        "oracle_steps": check_oracle_steps(g, eff),
         "repeat_blocks": [{"from": int(rb["from"]), "to": int(rb["to"]),
                            "times": int(rb["times"]), "why": rb.get("why")}
                           for rb in (g.get("repeat_blocks") or [])],
@@ -2018,36 +1933,15 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
     unwedge_overlap(harness, sd, fixes)
     fill_teardown_block(T, R, harness, sd, fixes)
     sync_slots()
-    if ASSERT.specs_of(harness):
-        for _o in ASSERT.specs_of(harness):
-            _n = _op_names(harness, _o, "step", fixes, "assert")
-        _st = sorted({o["step"] for o in ASSERT.specs_of(harness)
-                      if isinstance(o.get("step"), int)})
-        _add = [x for x in _st if x not in (harness.get("oracle_steps") or [])]
-        if _add:
-            harness["oracle_steps"] = sorted((harness.get("oracle_steps") or [])
-                                             + _add)
-            fixes.append(f"put step {_add} of the assert oracle into oracle_steps - "
-                         f"that step's response is what the oracle looks at and has to be left "
-                         f"out of the path check")
-        bad = ASSERT.check_spec(harness)
-        if bad:
-            raise S.Bad("a machine cannot judge the response assertion specification: " + " · ".join(bad))
-    for _o in PROBE.specs_of(harness):
-        _op_names(harness, _o, "when", fixes, "probe")
-    if PROBE.specs_of(harness):
-        bad = PROBE.check_spec(harness)
-        if bad:
-            raise S.Bad("a machine cannot judge the state observation specification: " + " · ".join(bad))
     if not (harness.get("reach_targets") or []):
         raise S.Bad("reach_targets is missing - which function the defect is in cannot be told. "
                     "S4's verdict could not count a 'target', so it is not accepted")
-    _ctl = ASSERT.controls_of(harness)
-    _absent = list(ASSERT.control_absent(harness))
+    _ctl = CONTROL.controls_of(harness)
+    _absent = list(CONTROL.control_absent(harness))
     for _c in _absent:
         _c.setdefault("mode", "cannot")
     if _ctl:
-        _cs, _what = ASSERT.control_seed(harness, sd)
+        _cs, _what = CONTROL.control_seed(harness, sd)
         _a = json.dumps({k: v for k, v in _cs.items() if k != "_control"},
                         sort_keys=True, ensure_ascii=False)
         _b = json.dumps(sd, sort_keys=True, ensure_ascii=False)
@@ -2075,11 +1969,11 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                     "why": "the generation did not write a control"}]
     if _absent:
         harness["control_absent"] = _absent
-    if PROBE.specs_of(harness, "leak"):
+    if LEAK.specs_of(harness):
         if not (harness.get("reach_targets") or []):
             raise S.Bad("it is a leak oracle but reach_targets is missing - which function the leak "
                         "goes through cannot be told")
-        if not str((PROBE.specs_of(harness, "leak")[0]).get("spec") or "").strip():
+        if not str((LEAK.specs_of(harness)[0]).get("spec") or "").strip():
             raise S.Bad("the leak oracle has no basis (spec) - which allocation is not freed, and why, "
                         "has to be written")
     if fixes:
@@ -2185,8 +2079,7 @@ def main(argv):
                 if _miss:
                     raise S.Bad(
                         f"oracle.kind=none but a refusal reason is empty: "
-                        f"{', '.join(_miss)}. For each of the five kinds (sanitizer · assert · probe · "
-                        f"leak), write **one line on why it does not work** "
+                        f"{', '.join(_miss)}. For both kinds (sanitizer · leak), write **one line on why it does not work** "
                         f"in `oracle.no_oracle_why` - a machine compares that reason with "
                         f"the lab measurements")
                 _con = NOOR.check(rec, _w5, T, os.environ.get("KERNEL", "kasan"))
@@ -2217,12 +2110,12 @@ def main(argv):
                     "call": _call_meta(gf),
                     "detail": (("S2 could not encode the requested remote input: " + _gap + ". "
                                 if _gap else "")
-                               + "S2 judged that this candidate cannot be seen **by any of the five "
+                               + "S2 judged that this candidate cannot be seen **by either "
                               "kinds of oracle**: " + _owhy
                               + ". **It was not measured, and this is not a refutation**"),
                     "oracle": rec.get("oracle")})
                 continue
-            if _kind in ("assert", "probe", "leak", "log"):
+            if _kind == "leak":
                 pass
             elif _kind != "sanitizer":
                 parked.append({

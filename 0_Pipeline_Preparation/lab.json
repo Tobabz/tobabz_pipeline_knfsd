@@ -185,10 +185,7 @@
  "oracle_policy": {
   "kinds": [
    "sanitizer",
-   "assert",
-   "probe",
-   "leak",
-   "log"
+   "leak"
   ]
  },
  "server_concurrency": {

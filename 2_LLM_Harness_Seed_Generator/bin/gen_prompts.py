@@ -9,7 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lab as LABJSON
 import seed as S
 import off_profile as OFFPROF
-import probe_oracle as PROBEO
 import harness_language as HLANG
 import xdr
 
@@ -432,54 +431,6 @@ def prompt(rec, T, R):
         if s.get("path"):
             A(f"  path: {s.get('path')}")
     A("")
-    A("## Response fields (the paths for the field and predicate of an assert oracle)")
-    A("write them with `resp.` in front. The status is `status`, the leftover bytes are `undecoded`,")
-    A("and an op of a COMPOUND is pointed at **by name** - `resp.ops[OP_READ].status`,")
-    A("`req.ops[OP_READ].count`. The number is the builder's to set (inserting a session op in")
-    A("front shifts the numbers) - **do not add it up yourself.** If the name is not in that step,")
-    A("the static check refuses it.")
-    A("there are two sizes to tell apart - **`recv_bytes` is the byte count of the response the server sent**,")
-    A("and `sent_bytes` is the byte count of **the request we sent**. Write an assertion like \"the response")
-    A("goes over the limit that was asked for\" with **`recv_bytes`**. `resp.sent_bytes` is a combination whose")
-    A("meaning disagrees with itself, so the static check refuses it.")
-    for i, s in enumerate(trig):
-        pg, pc = s.get("prog"), s.get("proc")
-        if str(pg or "").startswith("nfs4"):
-            A(f"steps[{i}]  {pg} COMPOUND - the result is an array of ops. "
-              f"Judge it with `ops[j].status`")
-            continue
-        try:
-            _p, _v, _n, _a, res = T.proc(pg, pc)
-            paths = sorted({x["path"] for x in T.op_leaves(res) if x.get("path")})
-        except Exception:
-            A(f"steps[{i}]  {pg} {pc} - the result type could not be read from the table")
-            try:
-                _alt = proc_alts(T, pg, pc)
-            except Exception:
-                _alt = []
-            if _alt:
-                A(f"  -> it cannot be written with this version. **The versions that can write "
-                  f"the same procedure**: "
-                  + " · ".join(f"{a}:{b}" for a, b in _alt[:6])
-                  + ". If it enters the same server function the target is unchanged - write it "
-                    "with that version instead.")
-            continue
-        if not paths:
-            A(f"steps[{i}]  {pg} {pc} - the result is void (there are no response fields)")
-            continue
-        A(f"steps[{i}]  {pg} {pc} → {res}")
-        A("    " + " · ".join(f"resp.{p}" for p in paths[:40]))
-    try:
-        _sl = PROBEO.nfs_slab_caches(os.environ.get("KERNEL", "kasan"))
-    except Exception:
-        _sl = []
-    if _sl:
-        A("")
-        A("## The slab caches of the lab (names that can go in a probe's `slab:<cache>`)")
-        A("  " + " · ".join(_sl))
-        A("  the object count is the active objects in `/proc/slabinfo`, read **before and after** the run")
-        A("  (`slab.before` · `slab.after` · `slab.delta`).")
-    A("")
     A("## The lab")
     A(f"  server {LAB['server']} · export {LAB['export']} · target file {LAB['file']}")
     _fx = LAB.get("files") or {}
@@ -604,17 +555,6 @@ def prompt(rec, T, R):
         A("")
         A(field_table(T, R, contend_used(T, R)))
         A("")
-    A("## The log oracle - the lines the kernel prints right there")
-    A("")
-    A("all three labs are built with `CONFIG_SUNRPC_DEBUG=y` and `CONFIG_NFS_DEBUG=y`"
-      "(measured) - turning on the `sunrpc.{nfsd,nfs,rpc,nlm}_debug` mask prints the `dprintk` of the "
-      "decode, state transition and error sites into dmesg.")
-    A("  `oracle.kind: \"log\"` · `match`: a regex for a line that fires **only on that trigger** · "
-      "`debug`: the modules to turn on (**narrowly**, from nfsd · nfs · rpc · nlm) · `control`: the normal-value request.")
-    A("  the verdict is made with the control - it is a report only when it fires under the trigger "
-      "and **does not fire under the control**. If both fire, this input is not the cause.")
-    A("  turning the mask on widely floods the log and shakes the verdict (the limit is 20,000 lines).")
-    A("")
     A("## Timers and concurrency in the exact request")
     A("")
     A("If an expiry or GC is the premise, wait for the real protocol timer:")
@@ -649,9 +589,9 @@ def prompt(rec, T, R):
     A("")
     A("**`oracle.kind: \"none\"` is the last resort.** To pick it, write "
       "**one line each** on why it does not work in the enabled fields of "
-      "`oracle.no_oracle_why` (sanitizer · assert · probe · leak). An empty one has the static check refuse it.")
+      "`oracle.no_oracle_why` (sanitizer · leak). An empty one has the static check refuse it.")
     A("a machine compares those reasons with **the measured lab facts written above** - "
-      "the slab caches · kmemleak being on · which sanitizer the lab has on · the response fields of this procedure. "
+      "the slab caches · kmemleak being on · which sanitizer the lab has on. "
       "A 'there is none' that disagrees with a fact is asked again with that fact attached. Reasoning is not questioned.")
     A("")
     A("""One JSON object. The schema is schemas/gen.json.
@@ -801,132 +741,12 @@ def prompt(rec, T, R):
                         "ops[1].length": 1, "ops[1].owner.clientid": 0,
                         "ops[1].owner.owner": "$owner_a"}
   oracle     **what this candidate is judged by.** kind · sanitizer · why · control.
-             ── **the control request is required, whatever the kind**:
-                `control: {step?, why: why that is a normal value,
-                           args:  [{path: "the field name", value: the normal value}, ...],
-                           slots: [{name: "the slot", value: the normal value}, ...]}`
-                (**an array of pairs** - the schema takes no object of arbitrary keys)
-                = **a seed from the same harness with only the trigger's field at a normal value.**
-                The machine runs that seed once more to tell what fires only under the trigger.
-                **Do not drop the harness over the control** - if there is none, or it has
-                the same bytes as the trigger, **only the control is dropped** and the harness is taken.
-                Write it anyway: a pair with no control cannot distinguish a trigger from
-                background behavior. If
-                it really cannot be declared, it is `control: {"cannot": "<why it cannot>"}`. Why it is required: when the harness itself
-                already produces the report, the trigger and background **cannot be told apart.**
-             The oracle in the record above is a default and **you decide it.** Success is a
-             defect verified by a machine oracle - pick **one enabled kind that can
-             really observe this defect**. Do not filter by the kind of defect.
-               sanitizer  the kernel prints a report. Then pick the kernel in the
-                          sanitizer field - a memory error (use after free · out of bounds ·
-                          null dereference · double free) is KASAN, a data race is KCSAN,
-                          **undefined behaviour is UBSAN**, and **an uninitialised
-                          value used is KMSAN** - branching on uninitialised memory,
-                          using it as a length, or putting it in a response and sending
-                          it out of the kernel. KMSAN cannot be on with KASAN or KCSAN,
-                          so it is **a lab of its own**. match written as `BUG: KMSAN:
-                          uninit-value in <function>` has the machine send it to
-                          that lab
-               assert     a response assertion - **the machine computes the expression.** Five fields:
-                            step       the step number to judge (from 0)
-                            field      the response field path (from the "response fields" table.
-                                       `resp....` or `len(resp....)`)
-                            predicate  **a comparison.** Put no natural language in it.
-                                     Write **what a correct server has to satisfy**
-                                     - not the defect condition.
-                                       `<expr> <comparison> <expr>` (== != < <= > >=) or
-                                       `<expr> in [<expr>, <expr>]`. A term is a number ·
-                                       'a string' · a reference · len(reference), and a reference
-                                       resp · req · status · ops · undecoded ·
-                                       starts with sent_bytes.
-                                       For example: `len(resp.resok.data) <= req.count`
-                                             `recv_bytes <= req.ops[OP_READ].count`
-                                             `status == 'NFS3ERR_INVAL'`
-                                             `resp.resok.count in [0, req.count]`
-                                       **A false expression means the assertion broke.**
-                                       The path in field has to appear in the expression
-                            spec       the basis - an RFC clause or the kernel code's intent
-                                       (file:line). **Without it the static check refuses it**
-                            control    **the control request** - the same harness with the trigger
-                                       value alone at a normal one:
-                                       {step?, why: …,
-                                        args: [{path, value}, …],
-                                        slots: [{name, value}, …]}
-                                       a field name, and an op, is written **by name** here too
-                                       (`ops[OP_READ].count`)
-                                       It is a report only when the trigger violates it and **the control satisfies**
-                                       it. A control that is satisfied is
-                                       **what makes a hit a report** - so
-                                       the control is part of the verdict
-               probe      **observing kernel state - the machine computes the expression.** It attaches
-                          through the server guest's tracefs kprobe_events. The fields:
-                            attach  `kprobe:<function>` · `kretprobe:<function>` ·
-                                    `tracepoint:<subsys>:<name>` ·
-                                    `slab:<cache name>`
-                            read    [{name, expr}] - expr is `$retval`
-                                    (kretprobe only) · `arg0`...`arg5` ·
-                                    `arg0-><struct>.<field>` (the offset is taken by the
-                                    machine with pahole - **do not write it by hand**) ·
-                                    or a tracefs expression as it is
-                            when    the step number the observation happens at
-                            predicate  **the expression a correct server has to satisfy**
-                                    - not the defect condition. For a candidate leaking a
-                                    reference count, `slab.delta <= 0` is the expectation and
-                                    `slab.delta > 0` is the defect condition (an inverted
-                                    expression reads "satisfied" when the defect is there. The machine
-                                    suspects it with the control and does not count it as a report).
-                                    the references that can be used:
-                                    `probe.n` · `probe.first.<name>` (before the work)
-                                    · `probe.last.<name>` (after the work) ·
-                                    `probe.delta.<name>` ·
-                                    `probe.distinct.<name>` ·
-                                    `probe.values.<name>` ·
-                                    `slab.before|after|delta`
-                                    For example: `probe.first.so_count ==
-                                    probe.last.so_count` (the reference count before and after
-                                    has to match) · `probe.distinct.ret == 2`
-                                    (lookups of different inputs returning the same object
-                                    make it 1) · `slab.delta <= 0`
-                            spec · control  as for assert (the control is part of the verdict)
-                          **It has to be a function that can be attached to** - a static, inlined
-                          function is not in the kernel symbol table and kprobe refuses it. The
-                          machine checks the build output (`nm`) and refuses the specification
-                          when it is missing. Pick a **caller** whose symbol survives, or
-                          use a tracepoint; for a leaking reference count,
-                          the object count of `slab:<cache>` can judge it too - the cache
-                          names that can be used are in "the slab caches of the lab" below
-                          (a name not in that list is refused).
-                          **With 0 hits it does not judge** - put a step that goes through
-                          that function in steps
-               leak       **kmemleak.** It runs only on the KASAN kernel (only that one
-                          has DEBUG_KMEMLEAK). Per pair the machine does: clear ->
-                          the trigger -> two scans -> compares the backtraces of what is left with
-                          the target function. A 7.4 scan already confirms suspects with two internal
-                          passes, so scan1 is diagnostic and it is a report **when it is in the final
-                          scan2 and the stack goes through the target function**; a backtrace that was in the
-                          baseline (before the trigger) is background. So the fields are `spec`
-                          (which allocation is not freed, and why) and **control**
-                          - attach, read and predicate are
-                          null. A leak's control is "a normal value that does not make that
-                          allocation, or that frees it properly".
-                          **A leak where the object is still referenced and kmemleak misses it**
-                          (only the reference count leaking) is not leak but `probe`
-                          - read the count, or judge by whether the object count of
-                          `slab:<cache>` grows after repeats
-             **UBSAN is on in this lab's KASAN kernel** (measured .config:
-             UBSAN_BOUNDS · ARRAY_BOUNDS · SHIFT · BOOL · ENUM, with UBSAN_TRAP
-             off, so it prints a report instead of dying) - so that class can be used.
-             But **no
-             integer overflow check exists** (UBSAN_INTEGER_WRAP is `depends on BROKEN`)
-             - judge a sign or overflow defect with **a response assertion or state observation**.
-             **kind=none means "none of the enabled kinds can see this defect", and
-             that candidate is held back and not executed** - then write in why **why each
-             kind does not work**. If you hesitate, it is not none.
-  oracle_steps  **the step number the oracle judges** (from 0).
-             If the record's oracle.match names one step's response, as in
-             "fail if step 2 returns `<status>`", it is that step. It is **left out of the path check**
-             and goes to the judge - so a kernel that refuses correctly does not become
-             "the harness is wrong". With only a sanitizer oracle, an empty array.
+             Use only `sanitizer` or `leak`. A defect visible only as a wrong response,
+             return value, or protocol behavior is outside this pipeline.
+             A control is a normal request used to separate trigger-only reports from background.
+               sanitizer  select KASAN, KCSAN, UBSAN, or KMSAN and name the checker report.
+               leak       kmemleak final-scan backtrace through the immutable target function.
+             `kind=none` means neither a checker nor kmemleak can verify it and it is held back.
   repeat_blocks  **it repeats as one block, from the step that builds the state through the race.**
              An empty array when it is not a race candidate.
              from · to · times · why.
@@ -954,8 +774,6 @@ The rules:
   Always write a role=fixed field, even at its default. **The same holds for teardown's steps.**
   A union without a default arm is never optional: give both its discriminator and selected arm.
   If the field table says array, its value is a JSON array even for one element; never use a scalar string.
-  A probe attach target is legal only if it appears in the prompt's attachable-symbol list. If the desired
-    name is absent, choose a listed traceable caller or tracepoint; do not emit the absent name.
   Keep the S1 card's prog/proc/order and trigger point. If they cannot be encoded, let the
     static builder refuse the answer; do not substitute a different trigger.
   Put in no explanation or comment. Give the JSON only.""")

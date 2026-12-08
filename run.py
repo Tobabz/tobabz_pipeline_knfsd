@@ -26,7 +26,7 @@ PAR = os.environ.get("PAR", "8")
 S1_PRIORITY_ORDER = os.environ.get("S1_PRIORITY_ORDER", "1")
 S4_LIMIT = os.environ.get("S4_LIMIT", "400")
 GRACE_WAIT = os.environ.get("GRACE_WAIT", "95")
-MAX_RETRY = os.environ.get("MAX_RETRY", "4")
+MAX_RETRY = os.environ.get("MAX_RETRY", "3")
 
 ENV = dict(os.environ)
 ENV["PATH"] = str(pathlib.Path.home() / ".local/bin") + os.pathsep + ENV.get("PATH", "")
@@ -1164,23 +1164,6 @@ def s4_stale(rd, cid, kern):
     return None if was == now_ else "the harness changed after that verdict"
 
 
-def s4_oracle_refusal(logfile):
-    try:
-        lines = logfile.read_text(errors="replace").splitlines()
-    except OSError:
-        return "the fuzz log did not contain a readable refusal reason"
-    markers = ("a machine cannot judge the state observation specification",
-               "a machine cannot judge the response assertion specification")
-    for index in range(len(lines) - 1, -1, -1):
-        if any(marker in lines[index] for marker in markers):
-            for line in reversed(lines[max(0, index - 8):index]):
-                detail = line.strip()
-                if detail and not detail.startswith(("$ ", "!!")):
-                    return detail[:600]
-            return lines[index].strip()[:600]
-    return "the fuzz log did not contain a refusal reason"
-
-
 def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
     lf = rd / "4_fuzz" / f"s4.{tag or kern}.log"
     facility_failures = 0
@@ -1331,12 +1314,6 @@ def run_s4(rd):
         log(rd, f"  !! the previous run left a stop mark for {_hk}: "
                 f"{_h.get('why') or 'unknown reason'} - only that kernel is held. "
                 "Other kernels continue; fix it and remove `4_fuzz/HALT.json` to resume it")
-    _sc = rd / "4_fuzz/scope_caches.json"
-    if not _sc.is_file():
-        sh(rd, ["python3", ROOT / "bin/scope_caches.py", str(rd)], check=False)
-        if not _sc.is_file():
-            log(rd, "  !! could not make the list of in-scope dedicated caches "
-                    "(4_fuzz/scope_caches.json) - a slab basis is counted as 'not measured'")
     ts, skipped, admitted = s4_targets(rd)
     _Q = {"s3_remeasure": "an S3 re-measurement(at the same hash as the S4 harness)",
           "diag": "the existing diagnosis strands", "s2": "S2(the harness and the oracle routing)",
@@ -2008,15 +1985,14 @@ def write_result(rd):
                   f"Merge reason: {_mg.get('reason')}", ""]
         for r in _tgt_reports(f):
             L += [r["head"], f"  the target function it hit: {r.get('target_hit')}"]
-        for r in (f.get("assert_reports") or []):
-            t = (r.get("trigger") or {})
-            for o in (t.get("oracles") or []):
-                if o.get("verdict") != "violated":
-                    continue
-                L += [f"the response assertion broke - steps[{o.get('step')}] "
-                      f"{o.get('predicate')}"]
-        if not _tgt_reports(f):
-            L += ["(there is no kernel report - the verdict was made by the response assertion)"]
+        for row in (f.get("leak_reports") or []):
+            t = row.get("trigger") or {}
+            L += [f"kmemleak: {t.get('why')}  {t.get('counts')}"]
+            for obj in (t.get("reports") or [])[:6]:
+                L += [f"  size {obj.get('size')} · target {obj.get('target_hit')}",
+                      f"    backtrace: {' -> '.join((obj.get('frames') or [])[:6])}"]
+        if not _tgt_reports(f) and not (f.get("leak_reports") or []):
+            L += ["(there is no kernel-checker or kmemleak report)"]
         L += ["```", ""]
         _ok = _oracle_kinds(f["cand_id"])
         L += ["the oracle: "
@@ -2052,83 +2028,17 @@ def write_result(rd):
                      f"[{s.get('gate')}] {str(s.get('gate_why') or '')[:120]}")
         L.append("")
 
-    _ar = [(f, r) for f in fuzz for r in (f.get("assert_reports") or [])]
-    _ac = [(f, r) for f in fuzz for r in (f.get("assert_contradicted") or [])]
-    _au = [(f, r) for f in fuzz for r in (f.get("assert_judged") or [])
-           if r.get("verdict") == "unjudged"]
-    _ai = [(f, r) for f in fuzz for r in (f.get("assert_judged") or [])
-           if r.get("verdict") == "inverted_suspected"]
-    if _ar or _ac or _au or _ai:
-        L += ["## The machine oracle reports (`assert` · `probe` · `leak`)", ""]
-        L += ["the verdict was **made by a machine** - it computes an expression (assert, probe) or "
-              "compares kmemleak's two scans with the target function (leak). A report is "
-              "only one that **violated under the trigger and satisfied under the control** - "
-              "which is why the control is part of the verdict. "
-              "**Whether it is a vulnerability is for a person to say.**", ""]
-        if not _ar:
-            L += ["No report.", ""]
-        for f, r in _ar:
-            t, c = (r.get("trigger") or {}), (r.get("control") or {})
-            _kd = r.get("oracle_kind") or "assert"
-            L += [f"### {f['cand_id']} × {f['kernel']}  (execution {r.get('n')}, "
-                  f"the oracle `{_kd}`)", ""]
-            if _kd == "leak":
-                L += [f"- kmemleak: {t.get('why')}  {t.get('counts')}"]
-                for x in (t.get("reports") or [])[:6]:
-                    L += [f"  - size {x.get('size')} · the target function "
-                          f"{x.get('target_hit')}",
-                          f"    - the backtrace: {' -> '.join((x.get('frames') or [])[:6])}"]
-            else:
-                for o in (t.get("oracles") or []):
-                    if o.get("verdict") != "violated":
-                        continue
-                    if _kd == "probe":
-                        L += [f"- the observation `{o.get('attach')}` · the step "
-                              f"`steps[{o.get('when')}]`",
-                              f"  - the expression `{o.get('predicate')}` - left "
-                              f"`{o.get('lhs')}` · right `{o.get('rhs')}`",
-                              f"  - the observation: "
-                              f"{json.dumps(o.get('observed'), ensure_ascii=False)[:300]}",
-                              f"  - the basis: {o.get('spec')}",
-                              f"  - the control: {(o.get('control') or {}).get('why')} -> "
-                              f"**{c.get('verdict')}**"]
-                        continue
-                    v = (o.get("violations") or [{}])[0]
-                    L += [f"- the step `steps[{o.get('step')}]` · the field `{o.get('field')}`",
-                          f"  - the expression `{o.get('predicate')}` - false in "
-                          f"**{o.get('n_violated')} of {o.get('n_obs')} observations**",
-                          f"  - the observed values left `{v.get('lhs')}` · right `{v.get('rhs')}` "
-                          f"(the response status `{v.get('status')}`)",
-                          f"  - the basis: {o.get('spec')}",
-                          f"  - the control: {(o.get('control') or {}).get('why')} -> "
-                          f"**{c.get('verdict')}**"]
-                    if o.get("notes"):
-                        L.append(f"  - note: {' · '.join(o['notes'][:3])}")
-            L += ["",
-                  f"the reproduction material is `4_fuzz/mut/{f['cand_id']}.{f['kernel']}/{r.get('n')}/` "
-                  f"(the harness, the seed, the control seed, the transcript and the observations).", ""]
-        if _ai:
-            L += ["### What looks like an inverted expression (not counted as a report)", ""]
-            for f, r in _ai:
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
-                         f"the trigger satisfied it and **the control violated it** - it looks like the "
-                         f"expression holds the defect condition rather than the expectation. The expression has to be fixed and "
-                         f"told again")
-            L.append("")
-        if _ac:
-            L += ["### What the control refuted (not counted as a report)", ""]
-            for f, r in _ac:
-                o = ((r.get("trigger") or {}).get("oracles") or [{}])[0]
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
-                         f"`{o.get('predicate')}` - both the trigger and the control violated it. "
-                         f"**This input is not the cause**")
-            L.append("")
-        if _au:
-            L += ["### What could not be told", ""]
-            for f, r in _au[:20]:
-                o = ((r.get("trigger") or {}).get("oracles") or [{}])[0]
-                L.append(f"- `{f['cand_id']}×{f['kernel']}` execution {r.get('n')}: "
-                         f"{str(o.get('why') or r.get('why'))[:160]}")
+    _lr = [(f, row) for f in fuzz for row in (f.get("leak_reports") or [])]
+    if _lr:
+        L += ["## kmemleak reports", "",
+              "kmemleak compares the final scans with the zero baseline and requires the leaked object backtrace to cross the target function.", ""]
+        for f, row in _lr:
+            t = row.get("trigger") or {}
+            L += [f"### {f['cand_id']} × {f['kernel']}  (execution {row.get('n')})", "",
+                  f"- {t.get('why')} · {t.get('counts')}"]
+            for obj in (t.get("reports") or [])[:6]:
+                L += [f"  - size {obj.get('size')} · target {obj.get('target_hit')}",
+                      f"    - backtrace: {' -> '.join((obj.get('frames') or [])[:6])}"]
             L.append("")
 
     _grp = {}
@@ -2188,7 +2098,7 @@ def write_result(rd):
     if unjudged:
         L += ["## Pairs whose oracle was indeterminate", "",
               f"{len(unjudged)} pairs. The stored observations cannot support either a report or "
-              "'not reproduced' (for example, a probe field was constant, a control missed the path, "
+              "'not reproduced' (for example, the checker or kmemleak evidence was incomplete, "
               "or the control missed the path).", ""]
         for f in unjudged:
             detail = str(f.get("verdict_why") or "the oracle could not be judged")[:240]
@@ -2507,7 +2417,7 @@ def _link_rejudge_inputs(src, out):
     f4 = out / "4_fuzz"
     f4.mkdir()
     for name in ("mut", "reach_quality.json", "missing.json", "blocked_setup.json",
-                 "lab_signatures.json", "scope_caches.json"):
+                 "lab_signatures.json"):
         p = src / "4_fuzz" / name
         if p.exists():
             (f4 / name).symlink_to(p.resolve(), target_is_directory=p.is_dir())

@@ -14,7 +14,7 @@
         "additionalProperties": false,
         "required": [
           "location", "trigger_point", "entry", "path_gates", "preconditions", "request_sketch",
-          "condition_values", "concurrency", "expected_observation", "evidence",
+          "condition_values", "concurrency", "race_consequence", "expected_observation", "evidence",
           "assumptions", "non_remote_premises", "out_of_class", "confirms_lead"
         ],
         "properties": {
@@ -116,11 +116,12 @@
                }}
             ]
           },
+          "race_consequence": {"type": ["string", "null"]},
           "expected_observation": {
             "type": "object", "additionalProperties": false,
             "required": ["kind", "match"],
             "properties": {
-              "kind": {"type": "string", "enum": ["sanitizer", "assert", "probe", "leak", "log"]},
+              "kind": {"type": "string", "enum": ["sanitizer", "leak"]},
               "match": {"type": "string"}
             }
           },

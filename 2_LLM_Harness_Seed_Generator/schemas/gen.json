@@ -9,7 +9,6 @@
   "fh",
   "identity",
   "oracle",
-  "oracle_steps",
   "repeat_blocks",
   "slots",
   "steps",
@@ -512,265 +511,79 @@
     }
    }
   },
-  "oracle_steps": {
-   "type": "array",
-   "description": "**the number of the step the oracle takes as what it judges** (from 0). It is that step when the record's oracle.match names the response of a particular step, like \"fail if step 2 returns <status>\". The response of this step is **left out of the path check** and sent to the judge - taking what the kernel correctly refused as 'the harness is wrong' spends refutations. An empty array if there is only a sanitizer oracle.",
-   "items": {
-    "type": "integer",
-    "minimum": 0
-   }
-  },
   "oracle": {
    "type": "object",
    "additionalProperties": false,
    "required": [
-    "attach",
     "control",
-    "debug",
-    "field",
     "kind",
     "no_oracle_why",
-    "predicate",
-    "read",
     "sanitizer",
     "spec",
-    "step",
-    "when",
     "why"
    ],
    "properties": {
     "kind": {
      "type": "string",
-     "enum": [
-       "sanitizer",
-       "assert",
-       "probe",
-       "leak",
-       "none",
-      "log"
-     ],
-     "description": "what it is judged by: sanitizer, response assertion, state probe, kmemleak, or a trigger-only kernel log line. none means the enabled kinds cannot judge it"
+     "enum": ["sanitizer", "leak", "none"],
+     "description": "what judges it: a kernel checker or kmemleak. none means neither can judge it"
     },
     "sanitizer": {
      "type": "string",
-     "enum": [
-      "KASAN",
-      "KCSAN",
-      "UBSAN",
-      "KMSAN",
-      "none"
-     ],
-     "description": "when kind=sanitizer, **which kernel it is sent to.** The prefix picks the kernel (oracle_match in `lab.json`). KASAN=memory errors (UAF · OOB · null dereference · double free) · KCSAN=data races · UBSAN=the undefined-behaviour checks this kernel has **turned on** (array bounds · shift · bool · enum. **There is no integer overflow check** - `UBSAN_INTEGER_WRAP` is `depends on BROKEN`. Write that class as assert or probe). If kind is not sanitizer, leave it `none` · KMSAN=the use of an uninitialised value (branching on uninitialised memory, using it as a length, or sending it out of the kernel in a response). KMSAN cannot be turned on together with KASAN or KCSAN, so it is **a lab of its own** (lib/Kconfig.kmsan: `depends on !KASAN && !KCSAN`)."
+     "enum": ["KASAN", "KCSAN", "UBSAN", "KMSAN", "none"],
+     "description": "when kind=sanitizer, which checker kernel runs it. If kind is not sanitizer, use none"
     },
     "why": {
      "type": "string",
-     "description": "why that observation. If kind=none, explain why each enabled kind does not work"
-    },
-    "step": {
-     "type": [
-      "integer",
-      "null"
-     ],
-     "minimum": 0,
-     "description": "when kind=assert, **the step to judge** (from 0, the number in steps). A machine reads that step's response"
-    },
-    "field": {
-     "type": [
-      "string",
-      "null"
-     ],
-     "description": "when kind=assert, **the response field path**. Use a path from the \"response fields\" table below (`resp....`). `len(resp....)` works too. That path has to appear in the predicate"
-    },
-    "predicate": {
-     "type": [
-      "string",
-      "null"
-     ],
-     "description": "when kind=assert, **the comparison a machine computes**. Do not put natural language in it. The grammar: `<expr> <comparison> <expr>` (== != < <= > >=) or `<expr> in [<expr>, <expr>]`. A term is a number · 'a string' · a reference · len(reference), and a reference starts with resp, req, status, ops, undecoded or sent_bytes. For example: `len(resp.resok.data) <= req.count` · `status == 'NFS3ERR_INVAL'` · `resp.resok.count in [0, req.count]`. **If the expression is false, the assertion broke** The references of kind=probe: `probe.n` · `probe.first.<name>` · `probe.last.<name>` · `probe.delta.<name>` · `probe.distinct.<name>` · `probe.values.<name>` · `slab.before|after|delta`. For example: `probe.first.so_count == probe.last.so_count` · `probe.distinct.ret == 2` · `slab.delta <= 0`"
+     "description": "why that observation can verify the candidate"
     },
     "spec": {
-     "type": [
-      "string",
-      "null"
-     ],
-     "description": "when kind=assert, the **basis** - an RFC clause number or the intent of the kernel code (file:line). An assert with no basis is refused by the static check"
+     "type": ["string", "null"],
+     "description": "for kind=leak, the allocation that is not freed and why"
     },
     "control": {
      "type": "object",
      "additionalProperties": false,
-     "required": [
-      "args",
-      "cannot",
-      "slots",
-      "step",
-      "why"
-     ],
-     "description": "**The control request** - a seed from the same harness with only the field the trigger fills changed to a normal value. Fill one of `args` or `slots`. If you cannot, write the reason in `cannot` - **a harness is not thrown away over its control**. But a pair with no control cannot be confirmed if the lab produces the same signature.",
+     "required": ["args", "cannot", "slots", "step", "why"],
+     "description": "a normal request used to separate the trigger from background checker or leak reports",
      "properties": {
-      "step": {
-       "type": [
-        "integer",
-        "null"
-       ],
-       "minimum": 0,
-       "description": "the step whose value is changed. The default is oracle.step"
-      },
+      "step": {"type": ["integer", "null"], "minimum": 0},
       "args": {
-       "type": [
-        "array",
-        "null"
-       ],
-       "description": "the **fields to change to a normal value** in the control. A field name writes an op by name (`ops[OP_READ].count`). It is **an array of pairs**, since the strict schema does not take an object of arbitrary keys",
+       "type": ["array", "null"],
        "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-         "path",
-         "value"
-        ],
+        "required": ["path", "value"],
         "properties": {
-         "path": {
-          "type": "string"
-         },
-         "value": {
-          "type": [
-           "string",
-           "number",
-           "integer",
-           "boolean",
-           "null"
-          ],
-          "description": "the normal value. It has to **differ** from the one the trigger puts in"
-         }
+         "path": {"type": "string"},
+         "value": {"type": ["string", "number", "integer", "boolean", "null"]}
         }
        }
       },
       "slots": {
-       "type": [
-        "array",
-        "null"
-       ],
-       "description": "the seed slots to change in the control (name -> normal value), an array of pairs",
+       "type": ["array", "null"],
        "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-         "name",
-         "value"
-        ],
+        "required": ["name", "value"],
         "properties": {
-         "name": {
-          "type": "string"
-         },
-         "value": {
-          "type": [
-           "string",
-           "number",
-           "integer",
-           "boolean",
-           "null"
-          ],
-          "description": "the normal value. It has to **differ** from the one the trigger puts in"
-         }
+         "name": {"type": "string"},
+         "value": {"type": ["string", "number", "integer", "boolean", "null"]}
         }
        }
       },
-      "why": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "description": "why that value is a normal one"
-      },
-      "cannot": {
-       "type": [
-        "string",
-        "null"
-       ],
-       "description": "the reason a control **cannot** be declared. Write it only when args and slots are left empty - written, that pair stays 'no control', and if it is a pair whose signature the lab produces too it **cannot be confirmed**"
-      }
+      "why": {"type": ["string", "null"]},
+      "cannot": {"type": ["string", "null"]}
      }
-    },
-    "attach": {
-     "type": [
-      "string",
-      "null"
-     ],
-     "description": "when kind=probe, **where it attaches**: `kprobe:<function>` · `kretprobe:<function>` · `tracepoint:<subsys>:<name>` · `slab:<cache name>`. A function name is legal only when it appears in the prompt's attachable-symbol list; otherwise use a listed caller or tracepoint."
-    },
-    "read": {
-     "type": [
-      "array",
-      "null"
-     ],
-     "description": "when kind=probe, **the values to read**. An empty array for `slab:`. expr: `$retval` (kretprobe) · `arg0`...`arg5` · `arg0-><struct>.<field>` (the offset is taken from the build output by a machine with pahole - do not write it by hand) · a tracefs expression as it is",
-     "items": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-       "name",
-       "expr"
-      ],
-      "properties": {
-       "name": {
-        "type": "string",
-        "description": "the name to use in the expression, as in `probe.first.<name>`"
-       },
-       "expr": {
-        "type": "string"
-       }
-      }
-     }
-    },
-    "when": {
-     "type": [
-      "integer",
-      "null"
-     ],
-     "minimum": 0,
-     "description": "when kind=probe, **the step the observation happens at** (from 0). The verdict is computed over all the hits of that run - `probe.first` is before the work and `probe.last` after it"
     },
     "no_oracle_why": {
      "type": "object",
      "additionalProperties": false,
-     "required": [
-      "sanitizer",
-      "assert",
-       "probe",
-       "leak"
-      ],
-     "description": "fill this only when kind=none - one line per enabled observation kind",
+     "required": ["sanitizer", "leak"],
      "properties": {
-      "sanitizer": {
-       "type": "string",
-       "description": "why it cannot be seen with sanitizer (one line)"
-      },
-      "assert": {
-       "type": "string",
-       "description": "why it cannot be seen with assert (one line)"
-      },
-      "probe": {
-       "type": "string",
-       "description": "why it cannot be seen with probe (one line)"
-      },
-      "leak": {
-       "type": "string",
-       "description": "why it cannot be seen with leak (one line)"
-       }
+      "sanitizer": {"type": "string"},
+      "leak": {"type": "string"}
      }
-    },
-    "debug": {
-     "type": "array",
-     "items": {
-      "type": "string",
-      "enum": [
-       "nfsd",
-       "nfs",
-       "rpc",
-       "nlm"
-      ]
-     },
-     "description": "**only when kind=log.** The kernel debug masks to turn on (the `sunrpc.<module>_debug` sysctls). Pick narrowly - turning them all on floods the log and shakes the verdict. An empty array for another kind."
     }
    }
   }

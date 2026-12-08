@@ -61,6 +61,7 @@ this detail to build one exact request without inventing a trigger.
     "condition_values": [{"field": "args.length", "value": "object length + 1",
       "why": "makes the trigger-point condition true", "quote": "\tif (len > obj->len)"}],
     "concurrency": null,
+    "race_consequence": null,
     "expected_observation": {"kind": "sanitizer",
                              "match": "KASAN: slab-out-of-bounds in target_fn"},
     "evidence": [{"file": "net/sunrpc/example.c", "line": 127,
@@ -98,7 +99,8 @@ become measured gcov facts and the only actionable units in S3 retry feedback.
 
 For a concurrency card, `concurrency` is an object with `path_a`, `path_b`,
 `shared_object`, `entry_a`, and `entry_b`. Both paths and both entry requests are required.
-For other classes it is null.
+`race_consequence` is one sentence naming what the race corrupts or which memory error it causes.
+For other classes, both fields are null.
 
 ## Remote-only policy
 
@@ -115,12 +117,11 @@ negated sentence such as “no forced allocation failure is required” cannot b
 
 ## Observation
 
-`expected_observation.kind` is one of `sanitizer`, `assert`, `probe`, `leak`, or `log`.
+`expected_observation.kind` is either `sanitizer` or `leak`.
 Name what a machine can observe. A sanitizer match starts with KASAN, KCSAN, KMSAN, UBSAN,
-or a kernel warning and names the relevant function. An assertion needs a protocol or code
-basis; a probe needs a stable state value and control; a leak is judged by kmemleak with a
-zero baseline; a log line must be trigger-only. Never claim a stronger consequence than
-the cited code supports.
+or a kernel warning and names the relevant function; a leak is judged by kmemleak with a
+zero baseline. Do not emit a candidate whose only observable consequence is a wrong response
+code, return value, or other behavior that neither a kernel checker nor kmemleak can report.
 
 ## Lead accounting
 

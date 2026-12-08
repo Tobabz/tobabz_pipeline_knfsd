@@ -48,42 +48,24 @@ Lengths and bounds belong to `memory`. Access to a freed object itself belongs t
 `lifetime`, including objects freed after a lock drops. Refcount leaks belong to `leak`.
 Authorization belongs to `authz`.
 
-## Oracle — the race's *consequence* first
+## Oracle — only races with a damaging consequence
 
-A race is not interesting because it is a race. It is interesting because of what it does.
-So before you write `KCSAN:`, ask what the interleaving actually produces, and prefer the
-oracle for **that**:
+Emit a concurrency candidate only when the interleaving can cause a memory error — use-after-free,
+out-of-bounds access, or double free — or state corruption, such as writing the wrong object, lock,
+or protocol state value. Statistical counters, debug values, and other races whose result does not
+change behavior are not candidates.
 
-| what the interleaving produces | oracle |
-|---|---|
-| one path frees while another still holds the pointer | `KASAN: slab-use-after-free in <fn>` |
-| the same object is released twice | `KASAN: double-free or invalid-free in <fn>` |
-| a torn length, index or count is then used to read or write | `KASAN: slab-out-of-bounds in <fn>` |
-| a torn counter underflows and is used as a size | `UBSAN: signed integer overflow` + the access it feeds |
-| a list is traversed while another path unlinks from it | `KASAN: slab-use-after-free in <fn>` at the traversal |
-| genuinely nothing but an inconsistent value being read | `KCSAN: data-race in <a> / <b>` |
+Write `race_consequence` as one sentence naming exactly what is corrupted or which memory error
+follows. The expected observation must be the kernel checker report for that consequence. Do not
+submit a bare data race whose only effect is an inconsistent but harmless counter or diagnostic value.
 
-Name the function that **touches the object after the window closes**, not the two racing
-lines — that is what the sanitizer prints, and the sanitizer's text is what downstream
-matches against.
+When the consequence is use-after-free, double-free, or out-of-bounds, name the access function that
+the checker reports. When the race corrupts a live object, lock, or state value, name that value and
+the later operation that consumes it. Deadlocks, hangs, wrong response codes, and inconsistent
+statistics without a checker-visible consequence are outside this pipeline.
 
-The last row is the honest answer sometimes, and you should use it then. Check the
-generated policy block above for whether `KCSAN:` is being run this round: when it is not,
-that candidate is still recorded, and a later round picks it up — it simply produces no
-result now. Do not relabel it as a KASAN oracle to get it moving. A wrong sanitizer claim
-burns a harness, a reach measurement and a fuzzing budget.
-
-When you write a `KASAN:` oracle for a race, the race is still the mechanism, so the
-reproduction condition is unchanged: state what must arrive **together** (see below). A
-use-after-free that only happens on a particular interleaving needs the interleaving.
-
-Deadlocks and hangs produce no sanitizer report at all. Leave the oracle **empty** and
-write the hypothesis — do not invent a sanitizer line for them.
-
-Always state the reproduction condition. A race only fires when requests arrive together,
-so put what must be sent concurrently into `impact` — "two clients issuing OPEN and CLOSE on
-the same file simultaneously", for example. Without it, downstream tries a single request
-and never triggers it.
+Always state the reproduction condition: which remote requests must overlap and which shared object
+they touch.
 
 ## What the evidence must contain
 

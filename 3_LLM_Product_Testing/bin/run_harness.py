@@ -1270,11 +1270,6 @@ def send_one(T, R, lab, conns, idents, slots, fh, h, sd_step, blk, k, it, rec,
         rec_obs = {"i": k, "iter": it, "prog": prog, "proc": proc, "as": h["as"],
                    "conn": h["conn"], "sent_bytes": len(sent), "sent": sent.hex(),
                    "rpc": rpcw, "status": st, "undecoded": left}
-        if blk == "steps" and k in (rec.get("assert_steps") or []):
-            rec_obs["res"] = _safe(res)
-            rec_obs["req"] = _safe(sd_step.get("args") or {})
-            rec_obs["req_wire"] = _safe(args)
-            rec_obs["recv_bytes"] = _meta.get("recv_bytes")
         if slot is not None:
             rec_obs["slot"] = {"slotid": slot[0], "sequenceid": slot[1]}
         if h.get("auth") and h["auth"] != "sys":
@@ -1441,12 +1436,6 @@ def group(T, R, lab, conns, idents, slots, fh, hs, ss, unit, rec, log,
                       overlap=gid, block_iter=block_iter)
 
 
-def assert_steps_of(harness):
-    return sorted({o.get("step") for o in (harness.get("oracle") or [])
-                   if (o.get("kind") or "") == "assert"
-                   and isinstance(o.get("step"), int)})
-
-
 def run(harness, sd, T, R, lab, log):
     idents = {i["name"]: i for i in harness.get("identity") or []}
     slots = sd.get("slots") or {}
@@ -1455,7 +1444,6 @@ def run(harness, sd, T, R, lab, log):
            "needs": harness.get("needs"), "steps": [], "teardown": [],
            "contend": [],
            "run": "ok", "why": None}
-    rec["assert_steps"] = assert_steps_of(harness)
     rec["timing"] = {"gap_ms": (harness.get("timing") or {}).get("gap_ms") or 0}
     PREDICTED.clear()
     try:
@@ -1597,11 +1585,8 @@ def run(harness, sd, T, R, lab, log):
                         "stale_replies": CB.get("stale", 0),
                         "timedout": CB.get("timedout", False)}
     steps = rec["steps"]
-    ora = set(harness.get("oracle_steps") or [])
-    rec["oracle_steps"] = sorted(ora)
     if rec["run"] == "ok":
-        path_steps = [s for s in steps if s["i"] not in ora]
-        miss = [s for s in path_steps if not s["match"]]
+        miss = [s for s in steps if not s["match"]]
         rec["drove_path"] = not miss
         rec["first_mismatch"] = (miss[0]["i"] if miss else None)
         rec["oracle_observed"] = [

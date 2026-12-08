@@ -44,8 +44,7 @@ NULL/void uses an empty string and an RPC-level rejection uses its exact `RPC_*`
 `trigger` prose says, for each step, something like "require NLM4_GRANTED". Pick that status from the response values listed in the prompt.
 Write **the status the record says this server returns**. If the record says the last step
 "returns NLM4_GRANTED", it is `NLM4_GRANTED` - what a correct server ought to return
-is said separately by the `assert` oracle. What is written here is the test of **whether the path ran as the
-record says**.
+What is written here is the test of **whether the path ran as the record says**.
 For a procedure that returns no status, leave it an empty string.
 
 Fill the **value fields**. A `role=value` has to be one of the `values` listed in the prompt.
@@ -77,18 +76,6 @@ rpciod  the completion of a server-side NLM callback (`fs/lockd/svclock.c:937-94
           When it is granted later the server sends GRANT_MSG and that completion runs on rpciod.
           The window is set by the callback's soft timeout - there is no knob for you to turn
 ```
-
-Write **which steps the oracle judges** (`oracle_steps`). If the record's `oracle.match` names
-**the response of a particular step**, like "fail if step 2 returns `<status>`",
-it is that step number.
-
-In that step's `expect_reply`, write the exact response-table token for the status the record says.
-What changes is downstream - that step is **left out of the path check** and goes to the judge.
-So even when the kernel **refuses correctly** it does not become "the harness is wrong",
-and no regeneration is spent on it.
-
-With only a `sanitizer` oracle it is an **empty array** - that judgement is made by the kernel log and has
-nothing to do with the response.
 
 ### Repeating a stateful block
 
@@ -158,17 +145,11 @@ These declarations are measured later; do not move a gate to an easier request.
 
 ## The oracle - what it is judged by
 
-`oracle` is `kind` · `sanitizer` · `why`. Success is **a defect verified by a machine oracle**, and
-(the rule) use an enabled means that can really observe this defect -
-Do not filter by the kind of defect.
+`oracle` is `kind` · `sanitizer` · `why`. Success is **a defect verified by a kernel checker or kmemleak**.
+Use only an enabled means that can really observe the defect.
 
 ```
 sanitizer  the kernel prints a report. One of KASAN · KCSAN · UBSAN in the sanitizer field
-assert     a response assertion - step · field · predicate (a comparison a machine computes) ·
-           spec (the basis) · control (the control request with only the trigger value changed to a normal one).
-           Use only the paths in the prompt's "response fields" table. A natural-language expression is refused.
-           **It is a report only when the trigger violates it and the control satisfies it**
-probe      observing kernel state - the function to attach to, the value to read, the expected value
 leak       kmemleak - the object that leaks
 ```
 
@@ -176,7 +157,7 @@ leak       kmemleak - the object that leaks
 `ARRAY_BOUNDS` · `SHIFT` · `BOOL` · `ENUM`. `UBSAN_TRAP` is off, so it prints a report
 instead of dying), so that class can be used.
 But **there is no integer overflow check** - `UBSAN_INTEGER_WRAP` is
-`depends on BROKEN` in the kernel. Judge a sign or overflow defect with `assert` or `probe`.
+`depends on BROKEN` in the kernel. Do not emit a sign or overflow candidate unless an enabled kernel checker or kmemleak can report its consequence.
 
 `kind=none` means **none of the enabled kinds can see it**, and that candidate is held back
 (nobody shakes it). Then write in `why` **why each kind does not work**.
@@ -200,7 +181,4 @@ A `repeat` different from the step it overlaps. An empty `why`.
 A field name that is not in the prompt. An enum value that is not listed. Writing a `filled_by=harness` field.
 Writing an identity slot as bytes instead of `$name`. Referring to a slot or identity that was not declared.
 Changing the number or order of `steps`. A teardown that leaves a slot behind.
-For a probe, emit only a function in the prompt's attachable-symbol list; otherwise choose a listed
-caller or tracepoint rather than inventing the unavailable target.
-
 Give no explanation, comment or prose. Give one JSON object only.

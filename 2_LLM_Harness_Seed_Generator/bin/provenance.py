@@ -23,7 +23,8 @@ BUILDER_PARTS = (
     "schemas/gen.json",
     "agents/gen/AGENTS.md",
     "xdr/field_roles.json",
-    "bin/assert_oracle.py",
+    "bin/control_oracle.py",
+    "bin/leak_oracle.py",
 )
 
 TABLE_DIR = "out/xdr"

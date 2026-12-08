@@ -982,6 +982,7 @@ def cmd_ingest(args):
                         "request_sketch": fi.get("request_sketch") or [],
                         "condition_values": fi.get("condition_values") or [],
                         "concurrency": fi.get("concurrency"),
+                        "race_consequence": fi.get("race_consequence"),
                         "assumptions": fi.get("assumptions") or [],
                         "trigger": (trigger or
                                     ([{"what": "execute the candidate card request sketch",
@@ -1448,8 +1449,7 @@ def cmd_export(args):
             "by": "class",
             "class": (r.get("hypothesis") or {}).get("class"),
             "why": "the oracle field of the S1 record was empty - a default was attached by class. "
-                   "S2 can change it to the oracle in gen.json, and if S2 judges that neither "
-                   "KASAN nor KCSAN can catch it, it goes to parked then"}
+                   "S2 may refine it within the sanitizer/leak policy; otherwise it is not exported"}
         recs[c["cand_id"]] = r
         n_def += 1
 
@@ -1518,19 +1518,24 @@ def cmd_export(args):
         q_by = {r["cand_id"]: r for r in q}
         expected = set(q_by)
         got = set(manifest.get("by_member") or {})
-        if expected != got:
+        if expected - got:
             raise RuntimeError(f"merge partition does not match the S2 queue: "
-                               f"missing={sorted(expected-got)[:8]} extra={sorted(got-expected)[:8]}")
+                               f"missing={sorted(expected-got)[:8]}")
+        q_position = {r["cand_id"]: i for i, r in enumerate(q)}
         merged = []
         for group in manifest.get("groups") or []:
-            rep = group["representative"]
+            active = [x for x in group["members"] if x in expected]
+            if not active:
+                continue
+            rep = (group["representative"] if group["representative"] in expected
+                   else min(active, key=q_position.get))
             source = dict(q_by[rep])
-            members = [q_by[x] for x in group["members"]]
+            members = [q_by[x] for x in active]
             card = dict(source.get("card") or {})
             entries = [m.get("card", {}).get("entry") for m in members
                        if m.get("card", {}).get("entry")]
             values = [v for m in members for v in (m.get("card", {}).get("condition_values") or [])]
-            if len(group["members"]) > 1:
+            if len(active) > 1:
                 card["alternative_entries"] = entries
                 card["alternative_condition_values"] = values
                 card["alternative_path_gates"] = [
@@ -1541,8 +1546,8 @@ def cmd_export(args):
             if card:
                 source["card"] = card
             source["_merge"] = {
-                "merged_from": group.get("merged_from") or [],
-                "members": group["members"], "reason": group["reason"],
+                "merged_from": [x for x in active if x != rep],
+                "members": active, "reason": group["reason"],
                 "manifest": str(pathlib.Path(merge_path)),
             }
             merged.append(source)
@@ -1556,11 +1561,19 @@ def cmd_export(args):
     )
     import collections as _c
     _w = _c.Counter(r["_unverifiable"]["why"] for r in unver)
-    print(f"export/for_s2.jsonl {len(q)} (sanitizer oracles, no limit)   "
+    _off = _c.Counter(
+        kind
+        for r in unver
+        if r["_unverifiable"]["why"] == "oracle_kind_off_policy"
+        for kind in r["_unverifiable"].get("oracle_kinds", [])
+    )
+    print(f"export/for_s2.jsonl {len(q)} (sanitizer/leak oracles, no limit)   "
           f"unverifiable.jsonl {len(unver)} {dict(_w)}")
+    if _off:
+        print(f"    dropped by off-policy oracle kind: {dict(_off)}")
     if n_def:
         print(f"    {n_def} of them had an empty oracle and got the class default "
-              f"(the rule: the oracle is S2's to set - S2 changes it or moves it to parked)")
+              f"(the rule: empty records get a class default before the sanitizer/leak policy filter)")
     for r in q[:6]:
         h = r["hypothesis"]
         print(

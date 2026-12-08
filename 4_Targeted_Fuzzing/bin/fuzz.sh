@@ -206,7 +206,7 @@ if [ "$CONFIRM" = 1 ]; then
   [ -f "$AFILE_CONFIRM/harness.json" ] && [ -f "$AFILE_CONFIRM/seed.json" ] || {
     echo "  !! the execution material to confirm is not in $AFILE_CONFIRM - it cannot be confirmed" >&2; exit 2; }
   CONTROL_KIND=base_seed
-  if python3 "$S2/bin/assert_oracle.py" --control-seed \
+  if python3 "$S2/bin/control_oracle.py" --control-seed \
        "$AFILE_CONFIRM/harness.json" "$AFILE_CONFIRM/seed.json" \
        "$MUT/control.seed.json" >/dev/null 2>&1; then
     CONTROL_KIND=declared
@@ -236,7 +236,7 @@ if [ "$CONFIRM" = 1 ]; then
       cp "$MUT/control.seed.json"      "$MUT/$((100 + _ci))/seed.json"
       printf '{"what":[" the control - the control the specification declared (only the trigger value at a normal one)"]}\n' \
         > "$MUT/$((100 + _ci))/what.json"
-      if python3 "$S2/bin/assert_oracle.py" --control-harness \
+      if python3 "$S2/bin/control_oracle.py" --control-harness \
            "$AFILE_CONFIRM/harness.json" \
            "$MUT/$((100 + _ci))/harness.json.ctl" >/dev/null 2>&1; then
         mv "$MUT/$((100 + _ci))/harness.json.ctl" \
@@ -349,19 +349,9 @@ PREP="$PREP" S2="$S2" python3 "$S4/bin/oracle.py" --scan-background "$OUT" \
   /dev/null > "$BG" 2>/dev/null || : > "$BG"
 [ -s "$BG" ] && echo "  $(wc -l < "$BG") background head lines - those reports are not counted as a target"
 
-HAS_ASSERT=0
-python3 "$S2/bin/assert_oracle.py" --has "$H0" >/dev/null 2>&1 && HAS_ASSERT=1
-HAS_PROBE=0; HAS_LEAK=0
-python3 "$S2/bin/probe_oracle.py" --has "$H0" >/dev/null 2>&1 && HAS_PROBE=1
-python3 "$S2/bin/probe_oracle.py" --has-leak "$H0" >/dev/null 2>&1 && HAS_LEAK=1
+HAS_LEAK=0
+python3 "$S2/bin/leak_oracle.py" --has "$H0" >/dev/null 2>&1 && HAS_LEAK=1
 OBSDIR="$OUT/fuzz/dmesg"
-if [ "$HAS_PROBE" = 1 ]; then
-  PCHK=$(KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --check "$H0" \
-           --kernel "$KERNEL" 2>&1) || {
-    printf '%s\n' "$PCHK" | sed 's/^/    /'
-    echo "  !! a machine cannot judge the state observation specification - it is not shaken" >&2; exit 5; }
-  echo "  the state observation oracle - attached and detached through tracefs for each execution"
-fi
 [ "$HAS_LEAK" = 1 ] && echo "  the leak oracle - kmemleak clear -> scan x2 for each execution"
 LEAK_UNVERIFIED=""
 if [ "$HAS_LEAK" = 1 ] && ! labcheck_ok leak_kmemleak; then
@@ -369,33 +359,9 @@ if [ "$HAS_LEAK" = 1 ] && ! labcheck_ok leak_kmemleak; then
   echo " !! there is no positive control for the leak oracle - the kmemleak verdict is not counted:"
   echo "     $LABCHECK_WHY"
 fi
-HAS_LOG=0
-python3 "$S2/bin/log_oracle.py" --has "$H0" >/dev/null 2>&1 && HAS_LOG=1
-LOG_MASKS=""
-if [ "$HAS_LOG" = 1 ]; then
-  if ! python3 "$S2/bin/log_oracle.py" --check "$H0" >/dev/null 2>&1; then
-    echo "  !! the log oracle specification was refused - it is not judged with that oracle" >&2
-    python3 "$S2/bin/log_oracle.py" --check "$H0" 2>&1 | sed 's/^/     /' >&2
-    HAS_LOG=0
-  else
-    LOG_MASKS=$(python3 "$S2/bin/log_oracle.py" --masks "$H0" 2>/dev/null)
-    if [ -n "$LOG_MASKS" ]; then
-      srv "sudo sysctl -q -w $LOG_MASKS" </dev/null >/dev/null 2>&1 \
-        && echo "  the log oracle - the debug mask was turned on: $LOG_MASKS" \
-        || { echo "  !! could not turn the mask on ($LOG_MASKS)" >&2; HAS_LOG=0; }
-    fi
-  fi
-fi
-AFILE="$OUT/fuzz/dmesg/$cid.$KERNEL.assert.jsonl"
-if [ "${KEEP_PREV:-0}" != 1 ] \
-   && { [ "$HAS_ASSERT" = 1 ] || [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; }; then
+AFILE="$OUT/fuzz/dmesg/$cid.$KERNEL.oracle.jsonl"
+if [ "${KEEP_PREV:-0}" != 1 ] && [ "$HAS_LEAK" = 1 ]; then
   : > "$AFILE"
-fi
-if [ "$HAS_ASSERT" = 1 ]; then
-  echo "  the response assertion oracle - a machine computes the expression for each execution (the history stays in $LOG)"
-  ACHK=$(python3 "$S2/bin/assert_oracle.py" --check "$H0" 2>&1) || {
-    printf '%s\n' "$ACHK" | sed 's/^/    /'
-    echo "  !! a machine cannot judge the response assertion specification - it is not shaken" >&2; exit 5; }
 fi
 
 . "$PREP/probes/fxreset.sh"
@@ -615,7 +581,7 @@ for nt in $PLAN; do
   put_ok "$GUEST_LAB/2/seeds/$cid/0001.json" "$MUTDIR/$n/seed.json"    || exit 1
   cli "sudo rm -f /tmp/$cid.result.json" </dev/null || exit 1
   fx_reset
-  if [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; then
+  if [ "$HAS_LEAK" = 1 ]; then
     KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" arm "$H0" \
       "$OBSDIR/$cid.$KERNEL.$TAG.trigger" 2>&1 | sed 's/^/      /' || true
   fi
@@ -727,376 +693,55 @@ except Exception: print('')" 2>/dev/null)
     echo "     the 'not reproduced' of this pair is not a refutation - bring the lab back and measure again."
     break
   fi
-  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ] && [ "$HAS_PROBE" != 1 ]; then
+  ORACLE_HIT=0
+  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ]; then
     RPCWHY=$(rpc_alive) || {
       LAB_UNSTABLE=1; VERDICT=blocked
       say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
-      printf '    %6s  %-14s %s\n' "$TAG" "lab unstable" "$RPCWHY"
-      echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
+      printf "    %6s  %-14s %s\n" "$TAG" "lab unstable" "$RPCWHY"
+      echo " !! $RPCWHY - stopping. A run failure is not a refutation."
       break
     }
-    if [ "$RPC_REQUIRED" = 1 ]; then
-      RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
-        --s3 "$TEST/run/$cid.json" --rpc-alive 2>/dev/null || printf '%s' "$RJSON")
-      DROVE=yes; NDROVE=$((NDROVE+1)); DROVE_COUNTED=1
-      DROVE_BASIS=s3_response_match
-    fi
   fi
-  ASSERT_HIT=0
-  if [ "$HAS_LOG" = 1 ] && [ "$EVIDENCE_OK" = 1 ]; then
-    printf '%s\n' "$NEW" > "$MUTDIR/$n/dmesg.txt"
-    python3 "$S2/bin/log_oracle.py" --judge "$MUTDIR/$n/harness.json" \
-      "$MUTDIR/$n/dmesg.txt" > "$MUTDIR/$n/log.trigger.json" 2>/dev/null
-    LST=$?
-    LCARG=none
-    if [ "$LST" = 0 ]; then
-      if python3 "$S2/bin/assert_oracle.py" --control-seed \
-           "$MUTDIR/$n/harness.json" "$MUTDIR/$n/seed.json" \
-           "$MUTDIR/$n/log.control.seed.json" >/dev/null 2>&1; then
-        fx_reset
-        mark_zone control
-        cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$MUTDIR/$n/log.control.seed.json" \
-          && cli "sudo rm -f /tmp/$cid.logctl.json" </dev/null \
-          && cli "sudo S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
-               python3 $GUEST_LAB/3/bin/run_harness.py \
-               $GUEST_LAB/2/harness/$cid.json $GUEST_LAB/2/seeds/$cid/0001.json \
-               --out /tmp/$cid.logctl.json" </dev/null >/dev/null 2>&1
-        CNEW=$(srv 'sudo dmesg --read-clear' </dev/null 2>/dev/null)
-        printf '\n===== the control of execution %s (the log oracle) =====\n%s\n' "$TAG" "$CNEW" >> "$DM"
-        printf '%s\n' "$CNEW" > "$MUTDIR/$n/log.control.dmesg.txt"
-        python3 "$S2/bin/log_oracle.py" --judge "$MUTDIR/$n/harness.json" \
-          "$MUTDIR/$n/log.control.dmesg.txt" > "$MUTDIR/$n/log.control.json" 2>/dev/null
-        [ -s "$MUTDIR/$n/log.control.json" ] && LCARG="$MUTDIR/$n/log.control.json"
-      fi
-    fi
-    LF=$(python3 "$S2/bin/log_oracle.py" --combine \
-           "$MUTDIR/$n/log.trigger.json" "$LCARG" 2>/dev/null)
-    LVERD=$(printf '%s' "$LF" | python3 -c "
-import json,sys
-try: print(json.load(sys.stdin).get('verdict') or 'unjudged')
-except Exception: print('unjudged')" 2>/dev/null)
-    printf '%s' "$LF" > "$MUTDIR/$n/log.combined.json"
-    AFILE="$AFILE" python3 - "$n" "$tri" "${LVERD:-unjudged}" "$MUTDIR/$n" <<'PYL'
-import json, os, pathlib, sys
-n, tri, verd, d = (int(sys.argv[1]), int(sys.argv[2]), sys.argv[3],
-                   pathlib.Path(sys.argv[4]))
-
-
-def L(name):
-    p = d / name
-    try:
-        return json.loads(p.read_text()) if p.is_file() else None
-    except ValueError:
-        return None
-
-
-rec = {"n": n, "trial": tri, "verdict": verd, "oracle_kind": "log",
-       "trigger": L("log.trigger.json"), "control": L("log.control.json"),
-       "why": (L("log.combined.json") or {}).get("why")}
-import datetime as _dt
-rec["at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-if os.environ.get("CONFIRM_RUN"):
-    rec["_confirm"] = os.environ["CONFIRM_RUN"]
-with open(os.environ["AFILE"], "a") as f:
-    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-PYL
-    case "${LVERD:-}" in
-      reported) ASSERT_HIT=1
-        printf '    %6s  %-14s %s\n' "$TAG" "log violated" \
-          "that line fired under the trigger only - it is a report" ;;
-      control_contradicts)
-        printf '    %6s  %-14s %s\n' "$TAG" "ctl refuted" \
-          "that line fired under the control too - it is not counted" ;;
-    esac
-  fi
-  if [ "$DROVE" = "no:server_unresponsive" ] && [ "${HANG_ORACLE:-1}" != 0 ]; then
-    echo "  !! the trigger stopped responding - recycling the lab and running one control"
-    printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
-    HANG_RECYCLE=1 KERNEL="$KERNEL" S2="$S2" GUEST_LAB="$GUEST_LAB" LAB_KEY="$KEY" \
-      bash "$S4/bin/hang_probe.sh" "$cid" "$n" "$MUTDIR/$n" \
-        "$MUTDIR/$n/harness.json" 2>&1 | sed 's/^/      /' || true
-    if [ -s "$MUTDIR/$n/hang.json" ]; then
-      HV=$(python3 -c "
-import json,sys
-try: print(json.load(open(sys.argv[1])).get('verdict') or 'unjudged')
-except Exception: print('unjudged')" "$MUTDIR/$n/hang.json" 2>/dev/null)
-      AFILE="$AFILE" python3 - "$n" "$tri" "${HV:-unjudged}" "$MUTDIR/$n" <<'PYH'
-import json, os, pathlib, sys
-n, tri, verd, d = (int(sys.argv[1]), int(sys.argv[2]), sys.argv[3],
-                   pathlib.Path(sys.argv[4]))
-try:
-    t = json.loads((d / "hang.json").read_text())
-except Exception:
-    t = None
-rec = {"n": n, "trial": tri, "verdict": verd, "oracle_kind": "hang",
-       "trigger": t, "control": (t or {}).get("control"),
-       "why": (t or {}).get("why")}
-import datetime as _dt
-rec["at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-if os.environ.get("CONFIRM_RUN"):
-    rec["_confirm"] = os.environ["CONFIRM_RUN"]
-with open(os.environ["AFILE"], "a") as f:
-    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-PYH
-      case "${HV:-}" in
-        reported) ASSERT_HIT=1
-          printf '    %6s  %-14s %s\n' "$TAG" "stopped" \
-            "it stopped on a correct call and the control answered - it is a report" ;;
-        violated) printf '    %6s  %-14s %s\n' "$TAG" "stopped(record)" \
-            "only the trigger stopped but there is no watchdog line or target stack - it is not counted" ;;
-      esac
-      HCTL=$(python3 -c "
-import json,sys
-try: print('1' if (json.load(open(sys.argv[1])).get('control') or {}).get('ran') else '0')
-except Exception: print('0')" "$MUTDIR/$n/hang.json" 2>/dev/null)
-      if [ "$HCTL" != 1 ]; then
-        LAB_UNSTABLE=1; VERDICT=blocked
-        SETUP_FAIL="server/lab state: control did not respond after recycle"
-        echo "  !! the control did not answer after a clean recycle - stopping this pair as a server/lab failure"
-      else
-        INPUT_UNRESP=1; INPUT_UNRESP_FILE="$MUTDIR/$n/hang.json"
-        [ "${HV:-}" = reported ] && { VERDICT=oracle_hit; HIT_N=$n; HIT_DIR="$MUTDIR"; } \
-          || VERDICT=input_unresponsive
-        echo "  !! the recycled control answered - recording an input-induced unresponsive candidate and stopping early"
-      fi
-      break
-    fi
-  fi
-  if [ "$HAS_ASSERT" = 1 ] && [ "$EVIDENCE_OK" = 1 ]; then
-    printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
-    AJ=$(python3 "$S2/bin/assert_oracle.py" --judge "$MUTDIR/$n/harness.json" \
-           "$MUTDIR/$n/run.json" 2>/dev/null); AST=$?
-    printf '%s' "$AJ" > "$MUTDIR/$n/assert.trigger.json"
-    CARG=none
-    if [ "$AST" = 0 ]; then
-      if python3 "$S2/bin/assert_oracle.py" --control-seed \
-           "$MUTDIR/$n/harness.json" "$MUTDIR/$n/seed.json" \
-           "$MUTDIR/$n/control.seed.json" >/dev/null 2>&1; then
-        fx_reset; mark_zone control
-        cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$MUTDIR/$n/control.seed.json" \
-          && cli "sudo rm -f /tmp/$cid.control.json" </dev/null \
-          && cli "sudo S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
-               python3 $GUEST_LAB/3/bin/run_harness.py \
-               $GUEST_LAB/2/harness/$cid.json $GUEST_LAB/2/seeds/$cid/0001.json \
-               --out /tmp/$cid.control.json" </dev/null >/dev/null 2>&1
-        CRJ=$(cli "cat /tmp/$cid.control.json" </dev/null 2>/dev/null)
-        if [ -n "$CRJ" ]; then
-          printf '%s' "$CRJ" > "$MUTDIR/$n/control.run.json"
-          python3 "$S2/bin/assert_oracle.py" --judge "$MUTDIR/$n/harness.json" \
-            "$MUTDIR/$n/control.run.json" > "$MUTDIR/$n/assert.control.json" 2>/dev/null
-          [ -s "$MUTDIR/$n/assert.control.json" ] && CARG="$MUTDIR/$n/assert.control.json"
-        fi
-      fi
-    fi
-    AF=$(python3 "$S2/bin/assert_oracle.py" --combine \
-           "$MUTDIR/$n/assert.trigger.json" "$CARG" 2>/dev/null)
-    AVERD=$(printf '%s' "$AF" | python3 -c "
-import json,sys
-try: print(json.load(sys.stdin).get('verdict') or 'unjudged')
-except Exception: print('unjudged')" 2>/dev/null)
-    AFILE="$AFILE" python3 - "$n" "$tri" "$AVERD" "$MUTDIR/$n" <<'PY'
-import json, os, pathlib, sys
-n, tri, verd, d = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
-
-
-def L(name):
-    p = d / name
-    try:
-        return json.loads(p.read_text()) if p.is_file() else None
-    except ValueError:
-        return None
-
-
-rec = {"n": n, "trial": tri, "verdict": verd, "oracle_kind": "assert",
-       "trigger": L("assert.trigger.json"), "control": L("assert.control.json")}
-c = (rec.get("control") or {})
-rec["why"] = {"reported": "it violated under the trigger and satisfied under the control",
-              "control_contradicts": "it violated under the control too - this input is not the cause",
-              "satisfied": "the assertion did not break",
-              "violated": "it violated but the control could not be told",
-              "unjudged": "it could not be told"}.get(verd, verd)
-import datetime as _dt
-rec["at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-if os.environ.get("CONFIRM_RUN"):
-    rec["_confirm"] = os.environ["CONFIRM_RUN"]
-with open(os.environ["AFILE"], "a") as f:
-    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-PY
-    case "$AVERD" in
-      reported)
-        ASSERT_HIT=1
-        printf '    %6s  %-14s %s\n' "$TAG" "assert viol" \
-          "the trigger violated + the control satisfied - it is a report"
-        ;;
-      control_contradicts)
-        printf '    %6s  %-14s %s\n' "$TAG" "ctl refuted" \
-          "it violated under the control too - it is not counted as a report"
-        ;;
-      unjudged)
-        [ "$AST" = 0 ] && printf '    %6s  %-14s %s\n' "$TAG" "assert unjudged" \
-          "it violated but the control could not be run"
-        ;;
-    esac
-  fi
-
-  if [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; then
+  if [ "$HAS_LEAK" = 1 ]; then
     WT="$OBSDIR/$cid.$KERNEL.$TAG.trigger"
     rm -f "$WT".leak.scan[012].txt "$MUTDIR/$n/leak.json"
-    printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
+    printf "%s" "$RJSON" > "$MUTDIR/$n/run.json"
     KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" read "$H0" "$WT" \
-      2>&1 | sed 's/^/      /' || true
+      2>&1 | sed "s/^/      /" || true
     KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" clean "$H0" "$WT" \
-      2>&1 | sed 's/^/      /' || true
+      2>&1 | sed "s/^/      /" || true
     MVERD=unjudged
-    if [ "$HAS_PROBE" = 1 ] && [ -s "$WT.obs.json" ]; then
-      PROBE_HITS=$(python3 "$S4/bin/s4_drove.py" --count-hits "$WT.obs.json" \
-        2>/dev/null || echo 0)
-      RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
-        --s3 "$TEST/run/$cid.json" --trigger-hits "$PROBE_HITS" \
-        2>/dev/null || printf '%s' "$RJSON")
-      RPC_REQUIRED=$(printf '%s' "$RJSON" | python3 -c "
-import json,sys
-try: print('1' if json.load(sys.stdin).get('s3_response_requires_rpc') else '0')
-except Exception: print('0')" 2>/dev/null)
-      if [ "$RPC_REQUIRED" = 1 ] && [ "$PROBE_HITS" -eq 0 ] \
-         && [ "$DROVE_COUNTED" = 0 ]; then
-        RPCWHY=$(rpc_alive) || {
-          LAB_UNSTABLE=1; VERDICT=blocked
-          say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
-          printf '    %6s  %-14s %s\n' "$TAG" "lab unstable" "$RPCWHY"
-          echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
-          break
-        }
-        RJSON=$(printf '%s' "$RJSON" | python3 "$S4/bin/s4_drove.py" \
-          --s3 "$TEST/run/$cid.json" --trigger-hits "$PROBE_HITS" --rpc-alive \
-          2>/dev/null || printf '%s' "$RJSON")
-        DROVE=yes; NDROVE=$((NDROVE+1)); DROVE_COUNTED=1
-      fi
-      printf '%s' "$RJSON" > "$MUTDIR/$n/run.json"
-      if [ "$PROBE_HITS" -gt 0 ] && [ "$DROVE_COUNTED" = 0 ]; then
-        NDROVE=$((NDROVE+1)); DROVE_COUNTED=1; DROVE=yes
-      fi
-      DROVE_BASIS=$(printf '%s' "$RJSON" | python3 -c "
-import json,sys
-try: print(','.join(json.load(sys.stdin).get('s4_drove_basis') or []))
-except Exception: print('')" 2>/dev/null)
-      python3 - "$WT.obs.json" "$MUTDIR/$n/run.json" <<'PY'
-import json, pathlib, sys
-o = json.loads(pathlib.Path(sys.argv[1]).read_text())
-p = pathlib.Path(sys.argv[2])
-r = json.loads(p.read_text()) if p.is_file() else {}
-o["run"] = {"run": r.get("run"),
-            "drove_path": r.get("s4_drove_path", r.get("drove_path")),
-            "drove_basis": r.get("s4_drove_basis") or [],
-            "trigger_observation_hits": r.get("trigger_observation_hits", 0)}
-pathlib.Path(sys.argv[1]).write_text(json.dumps(o, ensure_ascii=False))
-PY
-      KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --judge "$H0" "$WT.obs.json" \
-        --kernel "$KERNEL" > "$MUTDIR/$n/probe.trigger.json" 2>/dev/null
-      PST=$?
-      CARG2=none
-      if [ "$PST" = 0 ]; then
-        if python3 "$S2/bin/assert_oracle.py" --control-seed \
-             "$MUTDIR/$n/harness.json" "$MUTDIR/$n/seed.json" \
-             "$MUTDIR/$n/control.seed.json" >/dev/null 2>&1; then
-          WC="$OBSDIR/$cid.$KERNEL.$TAG.control"
-          KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" arm "$H0" "$WC" \
-            >/dev/null 2>&1 || true
-          fx_reset; mark_zone control
-          cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$MUTDIR/$n/control.seed.json" \
-            && cli "sudo rm -f /tmp/$cid.control.json" </dev/null \
-            && cli "sudo S2=$GUEST_LAB/2 LAB_JSON=$GUEST_LAB/lab.json \
-                 python3 $GUEST_LAB/3/bin/run_harness.py \
-                 $GUEST_LAB/2/harness/$cid.json $GUEST_LAB/2/seeds/$cid/0001.json \
-                 --out /tmp/$cid.control.json" </dev/null >/dev/null 2>&1
-          cli "cat /tmp/$cid.control.json" </dev/null > "$MUTDIR/$n/control.run.json" 2>/dev/null
-          KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" read "$H0" "$WC" \
-            >/dev/null 2>&1 || true
-          KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" clean "$H0" "$WC" \
-            >/dev/null 2>&1 || true
-          if [ -s "$WC.obs.json" ]; then
-            python3 - "$WC.obs.json" "$MUTDIR/$n/control.run.json" <<'PY'
-import json, pathlib, sys
-o = json.loads(pathlib.Path(sys.argv[1]).read_text())
-p = pathlib.Path(sys.argv[2])
-r = json.loads(p.read_text()) if p.is_file() and p.read_text().strip() else {}
-o["run"] = {"run": r.get("run"), "drove_path": r.get("drove_path")}
-pathlib.Path(sys.argv[1]).write_text(json.dumps(o, ensure_ascii=False))
-PY
-            KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --judge "$H0" \
-              "$WC.obs.json" --kernel "$KERNEL" \
-              > "$MUTDIR/$n/probe.control.json" 2>/dev/null
-            [ -s "$MUTDIR/$n/probe.control.json" ] && CARG2="$MUTDIR/$n/probe.control.json"
-          fi
-        fi
-      fi
-      MVERD=$(python3 "$S2/bin/assert_oracle.py" --combine \
-                "$MUTDIR/$n/probe.trigger.json" "$CARG2" 2>/dev/null \
-              | python3 -c "
-import json,sys
-try: print(json.load(sys.stdin).get('verdict') or 'unjudged')
-except Exception: print('unjudged')")
-    fi
-    if [ "$HAS_LEAK" = 1 ] && [ -f "$WT.leak.scan2.txt" ]; then
-      python3 "$S2/bin/probe_oracle.py" --leak "$H0" "$WT.leak.before.txt" \
+    if [ -f "$WT.leak.scan2.txt" ]; then
+      python3 "$S2/bin/leak_oracle.py" --judge "$H0" "$WT.leak.before.txt" \
         "$WT.leak.scan1.txt" "$WT.leak.scan2.txt" --run "$MUTDIR/$n/run.json" \
-        > "$MUTDIR/$n/leak.json" 2>/dev/null
+        > "$MUTDIR/$n/leak.json" 2>/dev/null || true
       MVERD=$(python3 -c "
 import json,sys
-d=json.load(open(sys.argv[1]))
-print('reported' if d.get('verdict')=='violated' else d.get('verdict') or 'unjudged')" \
-        "$MUTDIR/$n/leak.json" 2>/dev/null || echo unjudged)
+try:
+ d=json.load(open(sys.argv[1])); print("reported" if d.get("verdict")=="violated" else d.get("verdict") or "unjudged")
+except Exception: print("unjudged")" "$MUTDIR/$n/leak.json")
     fi
-    AFILE="$AFILE" python3 - "$n" "$tri" "$MVERD" "$MUTDIR/$n" \
-      "$([ "$HAS_LEAK" = 1 ] && echo leak || echo probe)" <<'PY'
-import json, os, pathlib, sys
-n, tri, verd, d, kind = (int(sys.argv[1]), int(sys.argv[2]), sys.argv[3],
-                         pathlib.Path(sys.argv[4]), sys.argv[5])
-
-
-def L(name):
-    p = d / name
-    try:
-        return json.loads(p.read_text()) if p.is_file() else None
-    except ValueError:
-        return None
-
-
-rec = {"n": n, "trial": tri, "verdict": verd, "oracle_kind": kind,
-       "trigger": L("probe.trigger.json") or L("leak.json"),
-       "control": L("probe.control.json")}
-rec["why"] = {"reported": "it violated under the trigger and satisfied under the control (the leak is in both "
-                          "scans and goes through the target function)",
-              "control_contradicts": "it violated under the control too - this input is not the cause",
-              "inverted_suspected": "the trigger satisfied and the control violated - the expression "
-                                    "looks inverted",
-              "satisfied": "the observation matches the expectation",
-              "unjudged": "it could not be told"}.get(verd, verd)
-import datetime as _dt
-rec["at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    AFILE="$AFILE" python3 - "$n" "$tri" "$MVERD" "$MUTDIR/$n/leak.json" <<"PYLEAK"
+import datetime, json, os, pathlib, sys
+n, tri, verdict, path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
+try:
+    trigger = json.loads(path.read_text())
+except Exception:
+    trigger = None
+row = {"n": n, "trial": tri, "verdict": verdict, "oracle_kind": "leak",
+       "trigger": trigger, "control": None,
+       "why": (trigger or {}).get("why"),
+       "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 if os.environ.get("CONFIRM_RUN"):
-    rec["_confirm"] = os.environ["CONFIRM_RUN"]
+    row["_confirm"] = os.environ["CONFIRM_RUN"]
 with open(os.environ["AFILE"], "a") as f:
-    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-PY
-    case "$MVERD" in
-      reported) ASSERT_HIT=1
-        printf '    %6s  %-14s %s\n' "$TAG" "probe viol" "the trigger violated + the control satisfied" ;;
-      control_contradicts)
-        printf '    %6s  %-14s %s\n' "$TAG" "ctl refuted" "it violated under the control too" ;;
-      inverted_suspected)
-        printf '    %6s  %-14s %s\n' "$TAG" "expr inverted" \
-          "the trigger satisfied + the control violated - the expression has to be fixed" ;;
-    esac
-  fi
-  if [ "$DROVE" != yes ] && [ "$SRV_DEAD" != 1 ] && [ "$HAS_PROBE" = 1 ]; then
-    RPCWHY=$(rpc_alive) || {
-      LAB_UNSTABLE=1; VERDICT=blocked
-      say "{\"n\":$n,\"trial\":$tri,\"lab_unstable\":\"rpc_null_failed\"}"
-      printf '    %6s  %-14s %s\n' "$TAG" "lab unstable" "$RPCWHY"
-      echo " !! $RPCWHY - **stopping**. The 'not reproduced' of this pair is not a refutation."
-      break
-    }
+    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+PYLEAK
+    if [ "$MVERD" = reported ]; then
+      ORACLE_HIT=1
+      printf "    %6s  %-14s %s\n" "$TAG" "leak found" "a target leak remained in the final scan"
+    fi
   fi
   DEADWHY=$(alive) || true
   logrow() {
@@ -1149,9 +794,9 @@ import json,sys; print(' | '.join(json.load(open(sys.argv[1]))['what'])[:84])" "
     break
   fi
 
-  if [ "$ASSERT_HIT" = 1 ] && [ "$CONFIRM" = 0 ]; then
+  if [ "$ORACLE_HIT" = 1 ] && [ "$CONFIRM" = 0 ]; then
     VERDICT=oracle_hit; HIT_N=$n; HIT_DIR="$MUTDIR"
-    echo "  * the oracle broke and **the control satisfied** - stopping."
+    echo "  * kmemleak reported a target leak - stopping."
     echo "     the verdict comes after the reports are classified (a target report is needed for reported)."
     break
   fi
@@ -1170,10 +815,6 @@ echo "  fuzzing ${FUZZ_S} s · ${NEXEC} runs · $((BATCH + 1)) batches (the budg
 if [ "$SRV_DEAD" != 1 ] && [ -z "$SETUP_FAIL" ]; then
   echo "  the last collection - waiting for reports that come after the callback timeout (${TAIL_WAIT} s)"
   sleep "$TAIL_WAIT"
-  if [ "$HAS_LOG" = 1 ] && [ -n "$LOG_MASKS" ]; then
-    srv "sudo sysctl -q -w $(printf '%s' "$LOG_MASKS" | sed 's/=-1/=0/g')" \
-      </dev/null >/dev/null 2>&1 || true
-  fi
   TAILMSG=$(srv 'sudo dmesg --read-clear' </dev/null 2>/dev/null)
   if [ -n "$TAILMSG" ]; then
     printf '\n===== the last collection =====\n%s\n' "$TAILMSG" >> "$DM"
@@ -1224,36 +865,27 @@ if [ "$CONFIRM" = 1 ] && [ "${NOTRAFFIC_N:-0}" -gt 0 ] && [ "$SRV_DEAD" != 1 ] \
     _ni=$((_ni + 1))
     [ -z "$CONFIRM_ONLY" ] || [ "$_ni" = "$CONFIRM_I" ] || break
     WN="$OBSDIR/$cid.$KERNEL.nt$_ni"
-    rm -f "$WN".leak.scan[012].txt "$WN.leak.before.txt" "$WN.leak.json" "$WN.armed.txt" "$WN.obs.json" "$WN.trace.txt" "$WN.probe.json" "$WN.log.json" "$WN.dmesg.txt"
+    rm -f "$WN".leak.scan[012].txt "$WN.leak.before.txt" "$WN.leak.json" "$WN.armed.txt" "$WN.obs.json" "$WN.trace.txt" "$WN.dmesg.txt"
     fx_reset
     srv 'sudo dmesg --read-clear' </dev/null >/dev/null 2>&1 || true
     _arm=0
-    if [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; then
+    if [ "$HAS_LEAK" = 1 ]; then
       KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" arm "$H0" "$WN" \
         >/dev/null 2>&1 || _arm=$?
       [ "$_arm" = 0 ] || echo "    !! could not attach the observation of no traffic $_ni ($_arm)"
     fi
     mark_zone notraffic
     sleep "$NT_SECS"
-    if [ "$HAS_PROBE" = 1 ] || [ "$HAS_LEAK" = 1 ]; then
+    if [ "$HAS_LEAK" = 1 ]; then
       KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" read "$H0" "$WN" \
         >/dev/null 2>&1 || true
       KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" clean "$H0" "$WN" \
         >/dev/null 2>&1 || true
     fi
     if [ "$HAS_LEAK" = 1 ] && [ -f "$WN.leak.scan2.txt" ]; then
-      KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --leak "$H0" \
+      KERNEL="$KERNEL" python3 "$S2/bin/leak_oracle.py" --judge "$H0" \
         "$WN.leak.before.txt" "$WN.leak.scan1.txt" "$WN.leak.scan2.txt" \
-        --kernel "$KERNEL" > "$WN.leak.json" 2>/dev/null || true
-    fi
-    if [ "$HAS_PROBE" = 1 ]; then
-      if [ "$_arm" = 0 ] && [ -s "$WN.obs.json" ]; then
-        KERNEL="$KERNEL" python3 "$S2/bin/probe_oracle.py" --judge "$H0" \
-          "$WN.obs.json" --kernel "$KERNEL" > "$WN.probe.json" 2>/dev/null || true
-      else
-        echo "    !! the observation of no traffic $_ni is missing or did not attach - it is not measured"
-        rm -f "$WN.probe.json"
-      fi
+        > "$WN.leak.json" 2>/dev/null || true
     fi
     NTNEW=$(srv 'sudo dmesg --read-clear' </dev/null 2>/dev/null)
     printf '\n===== no traffic %s (%s s) =====\n%s\n' "$_ni" "$NT_SECS" "$NTNEW" >> "$DM"
@@ -1261,11 +893,6 @@ if [ "$CONFIRM" = 1 ] && [ "${NOTRAFFIC_N:-0}" -gt 0 ] && [ "$SRV_DEAD" != 1 ] \
       --cand "$cid" --harness "$H0" --kernel "$KERNEL" --json \
       --baseline "$BASE" --background "$BG" > "$WN.class.json" 2>/dev/null || true
     echo "    no traffic $_ni/$NOTRAFFIC_N - dmesg $(printf '%s' "$NTNEW" | wc -l) lines"
-    if [ "$HAS_LOG" = 1 ]; then
-      printf '%s\n' "$NTNEW" > "$WN.dmesg.txt"
-      python3 "$S2/bin/log_oracle.py" --judge "$H0" "$WN.dmesg.txt" \
-        > "$WN.log.json" 2>/dev/null || true
-    fi
     if ! python3 -c "import json,sys;json.load(open(sys.argv[1]))" \
          "$WN.class.json" >/dev/null 2>&1; then
       echo "    !! could not read the classification of no traffic $_ni - this phase is not measured"
@@ -1278,136 +905,6 @@ if [ "$CONFIRM" = 1 ] && [ "${NOTRAFFIC_N:-0}" -gt 0 ] && [ "$SRV_DEAD" != 1 ] \
       unmrow "notraffic$_ni" server_dead "the boot_id changed (the no-traffic window)"
     fi
   done
-fi
-
-if [ "$CONFIRM" = 1 ] && [ "$HAS_LEAK" = 1 ] && [ "$SRV_DEAD" != 1 ] \
-   && [ "${LEAK_SLAB:-1}" = 1 ] \
-   && { [ -z "$CONFIRM_ONLY" ] || [ "$CONFIRM_ONLY" = trigger ]; }; then
-  if [ -n "$CONFIRM_ONLY" ] && [ "${CONFIRM_I:-1}" = 1 ]; then
-    rm -f "$OUT/fuzz/$cid.$KERNEL.slab_confirm.json"
-  fi
-  _slab_inputs_ok() {
-    [ -f "$ROUND_DIR/4_fuzz/scope_caches.json" ] && return 0
-    python3 "$S4/../bin/scope_caches.py" "$ROUND_DIR" >/dev/null 2>&1
-    [ -f "$ROUND_DIR/4_fuzz/scope_caches.json" ] && return 0
-    LABCHECK_WHY="there is no list of in-scope dedicated caches (4_fuzz/scope_caches.json) - bin/scope_caches.py makes it"
-    return 1
-  }
-  if ! _slab_inputs_ok || ! labcheck_ok leak_slab; then
-    SLAB_SKIP="$LABCHECK_WHY"
-    echo " skipping the slab confirmation - $LABCHECK_WHY"
-    SP="$OUT/fuzz/$cid.$KERNEL.slab_confirm.json" WHY="$LABCHECK_WHY" CR="${CONFIRM_RUN:-}" python3 - <<'PYSK'
-import json, os, pathlib
-p = pathlib.Path(os.environ["SP"])
-cr = os.environ.get("CR") or ""
-d = {}
-if p.is_file():
-    try:
-        d = json.loads(p.read_text()) or {}
-    except ValueError:
-        d = {}
-if d.get("confirm_run") != cr:
-    d = {}
-d.update({"runs": int(d.get("runs") or 0),
-          "reported": int(d.get("reported") or 0),
-          "counted": int(d.get("counted") or 0),
-          "unmeasured": int(d.get("unmeasured") or 0),
-          "skipped": int(d.get("skipped") or 0) + 1,
-          "skipped_why": os.environ.get("WHY") or "",
-          "confirm_run": cr,
-          "rule": ""})
-_t = pathlib.Path(str(p) + ".tmp")
-_t.write_text(json.dumps(d, ensure_ascii=False) + chr(10),
-              encoding="utf-8")
-os.replace(_t, p)
-PYSK
-  else
-    . "$S4/bin/leak_slab.sh"
-    _si=0; _sok=0
-    _sn="$CONFIRM_N"
-    if [ -n "$CONFIRM_ONLY" ]; then
-      _sn=1
-      _sp="$OUT/fuzz/$cid.$KERNEL.slab_confirm.json"
-      if [ "${CONFIRM_I:-1}" = 1 ]; then
-        rm -f "$_sp"
-      fi
-      if [ -f "$_sp" ]; then
-        _si=$(python3 -c "import json,sys;print(int((json.load(open(sys.argv[1])) or {}).get('runs') or 0))" "$_sp")
-        _sok=$(python3 -c "import json,sys;print(int((json.load(open(sys.argv[1])) or {}).get('reported') or 0))" "$_sp")
-        _sn=$((_si + 1))
-      fi
-    fi
-    _unm=0
-    if [ -n "$CONFIRM_ONLY" ] && [ -f "${_sp:-}" ]; then
-      _unm=$(python3 -c "import json,sys;print(int((json.load(open(sys.argv[1])) or {}).get('unmeasured') or 0))" "$_sp")
-      _ssk=$(python3 -c "import json,sys;print(int((json.load(open(sys.argv[1])) or {}).get('skipped') or 0))" "$_sp")
-    fi
-    while [ "$_si" -lt "$_sn" ]; do
-      _si=$((_si + 1))
-      leak_slab "$MUT/$CONFIRM_I"; _lrc=$?
-      if [ -z "${BOOT0:-}" ] || [ "$(bootid)" != "$BOOT0" ]; then
-        echo " !! the server came up again during the slab measurement - counting it as not measured"
-        unmrow "${CONFIRM_ONLY:-main}${CONFIRM_I:-}" server_dead \
-          "the boot_id changed (the slab measurement)"
-        _lrc=2
-      fi
-      _lsj="$OUT/fuzz/$cid.$KERNEL.leakslab.json"
-      _tag="${CONFIRM_RUN:-norun}.${CONFIRM_ONLY:-all}.${CONFIRM_I:-1}"
-      if [ "$_lrc" != 2 ]; then
-        [ -f "$_lsj" ] && cp -f "$_lsj" \
-          "$OUT/fuzz/$cid.$KERNEL.leakslab.$_tag.json" 2>/dev/null || true
-        for _w in base t1 t2 t3 cbase c2 c3; do
-          _sf="$OBSDIR/$cid.$KERNEL.slab.$_w.txt"
-          [ -f "$_sf" ] && cp -f "$_sf" \
-            "$OBSDIR/$cid.$KERNEL.slab.$_w.$_tag.txt" 2>/dev/null || true
-        done
-      fi
-      case "$_lrc" in
-        0)
-          if _sc=$(python3 "$S4/../bin/slab_count.py" count --round "$ROUND_DIR" \
-                     --pair "$cid" --kernel "$KERNEL" --leakslab "$_lsj" 2>&1); then
-            _sok=$((_sok + 1))
-            echo " a cluster cache grew - counting it: $(printf '%s' "$_sc" | cut -c1-200)"
-          else
-            echo " no cluster cache grew - not counting it: $(printf '%s' "$_sc" | cut -c1-200)"
-          fi
-          ;;
-        2)
-          _si=$((_si - 1)); _unm=$((_unm + 1))
-          echo " the slab could not be measured - stopping without putting it in the denominator (not measured)"
-          break
-          ;;
-        *)
-          echo "     slab: measured but it did not grow (not a reproduction)"
-          ;;
-      esac
-    done
-    SP="$OUT/fuzz/$cid.$KERNEL.slab_confirm.json" CR="${CONFIRM_RUN:-}" RUNS="$_si" REP="$_sok" UNM="$_unm" python3 - <<'PYSW'
-import json, os, pathlib
-p = pathlib.Path(os.environ["SP"])
-cr = os.environ.get("CR") or ""
-d = {}
-if p.is_file():
-    try:
-        d = json.loads(p.read_text()) or {}
-    except ValueError:
-        d = {}
-if d.get("confirm_run") != cr:
-    d = {}
-n = int(os.environ["RUNS"]); r = int(os.environ["REP"])
-d.update({"runs": n, "reported": r, "counted": r,
-          "unmeasured": int(os.environ["UNM"]),
-          "skipped": int(d.get("skipped") or 0),
-          "skipped_why": d.get("skipped_why") or "",
-          "confirm_run": cr,
-          "rule": ""})
-_t = pathlib.Path(str(p) + ".tmp")
-_t.write_text(json.dumps(d, ensure_ascii=False) + chr(10),
-              encoding="utf-8")
-os.replace(_t, p)
-PYSW
-    echo " the slab confirmation: reproductions counted by a cluster cache $_sok/$_si · not measured $_unm"
-  fi
 fi
 
 if [ "$CONFIRM" = 1 ] && [ "${NORACLE:-0}" -gt 0 ]; then
@@ -1477,8 +974,7 @@ if not base:
 print(1 if (mine & base) else 0)
 PYBO2
     )}" \
-    MUTD="$MUT" HAS_PROBE="$HAS_PROBE" HAS_LEAK="$HAS_LEAK" SLAB_SKIP="${SLAB_SKIP:-}" HAS_LOG="${HAS_LOG:-0}" \
-    SLABF="$OUT/fuzz/$cid.$KERNEL.slab_confirm.json" \
+    MUTD="$MUT" HAS_LEAK="$HAS_LEAK" \
     RUNLOG="$OUT/fuzz/$cid.$KERNEL.jsonl" \
     python3 - "$OUT/../fuzz/$cid.$KERNEL.afile_confirm.json" "$cid" "$KERNEL" <<'PYCONF'
 import datetime, json, os, pathlib, sys
@@ -1541,16 +1037,6 @@ _done = (len([i for i in range(1, 1 + n) if i in seen]) >= n
 ckind = os.environ.get("CONTROL_KIND") or "base_seed"
 if ckind != "declared":
     alone = set(ctl)
-
-slab = {}
-_sp = pathlib.Path(os.environ.get("SLABF") or "")
-if _sp.is_file():
-    try:
-        slab = json.loads(_sp.read_text())
-    except ValueError:
-        slab = {}
-if slab and _cr and slab.get("confirm_run") != _cr:
-    slab = {}
 
 def _has(k):
     _e = os.environ.get("HAS_" + k.upper())
@@ -1615,35 +1101,6 @@ for q in sorted(pathlib.Path(os.environ.get("NTDIR") or ".").glob(
         except ValueError:
             return None
 
-    if _has("probe"):
-        _pj = _ntj(".probe.json")
-        _ao = _ntj(".obs.json") or {}
-        if _pj is None:
-            nt_unm.append(_ntag0 + "(no probe verdict - it could not be attached or read)")
-        elif (_ao.get("armed", 1) < (_ao.get("armed_want") or 0)
-              or ("armed_slab" in _ao and not _ao["armed_slab"])):
-            nt_unm.append(
-                _ntag0 + "(the probe did not attach - armed %s/%s · slab %s)"
-                % (_ao.get("armed"), _ao.get("armed_want"),
-                   _ao.get("armed_slab")))
-        else:
-            _phit = sum(int((((o.get("observed") or {}).get("probe") or {})
-                             .get("n")) or 0)
-                        for o in (_pj.get("oracles") or []))
-            if _pj.get("verdict") in ("violated", "reported"):
-                nt_hit += 1
-                nt_heads.append("PROBE (no traffic - violated · hits %d)" % _phit)
-            elif _phit and _pj.get("verdict") != "satisfied":
-                nt_unm.append(_ntag0 + "(probe hits %d · it cannot be told)" % _phit)
-    if _has("log"):
-        _gj = _ntj(".log.json")
-        if _gj is None:
-            nt_unm.append(_ntag0 + "(no log verdict)")
-        elif _gj.get("verdict") in ("violated", "reported"):
-            nt_hit += 1
-            nt_heads.append("LOG (no traffic - the declared line fired)")
-        elif _gj.get("verdict") != "satisfied":
-            nt_unm.append(_ntag0 + "(the log cannot be told)")
     if _has("leak") and _ntj(".leak.json") is None:
         nt_unm.append(_ntag0 + "(no leak verdict)")
     lk = q.parent / q.name.replace(".class.json", ".leak.json")
@@ -1691,18 +1148,16 @@ def _cls_hit(lo):
 
 
 cls_trig, cls_ctl, cls_alone = _cls_hit(0), _cls_hit(100), _cls_hit(200)
-basis = ("afile" if trig else "class" if cls_trig
-         else "slab" if slab.get("runs") else "none")
+basis = "afile" if trig else "class" if cls_trig else "none"
 trig |= cls_trig
 ctl |= cls_ctl
 alone = (alone | cls_alone) if ckind == "declared" else set(ctl)
-hit = len(trig) if basis in ("afile", "class") else int(slab.get("reported") or 0)
+hit = len(trig)
 san_only = (os.environ.get("SAN_ONLY") == "1"
             or (basis == "class" and not kinds))
-_nt_ok = True if basis == "slab" else (nt_runs >= n)
+_nt_ok = nt_runs >= n
 _unm_rows = [r for r in _mine
              if r.get("unmeasured") and (_cr or not r.get("_confirm"))]
-_unm_slab = int((slab or {}).get("unmeasured") or 0)
 
 
 def _phase_of(i):
@@ -1738,13 +1193,11 @@ for _r in rows:
                        "sig": _same[0][:80]})
     if set(_sg) - set(_same):
         _lbg.setdefault(_p, []).extend(sorted(set(_sg) - set(_same)))
-unmeasured = (len(_unm_rows) + _unm_slab + len(nt_unm)
+unmeasured = (len(_unm_rows) + len(nt_unm)
               + sum(len(v) for v in _unj.values()))
 _unm_why = sorted({str(r.get("server_dead")
                        or ("%s oracles failed" % r.get("oracle_failed")))
                    for r in _unm_rows})
-if _unm_slab:
-    _unm_why.append("%d runs where the slab could not be measured" % _unm_slab)
 for _w in nt_unm:
     _unm_why.append("no traffic %s" % _w)
 for _p, _ns in sorted(_unj.items()):
@@ -1754,19 +1207,8 @@ _lsame_bad = [] if san_only else _lsame
 ok = (basis != "none" and hit == n and not nt_hit and _nt_ok
       and not unmeasured and not _lsame_bad
       and (san_only or (not ctl and ctl_ran == n)))
-_slab_skip = (os.environ.get("SLAB_SKIP")
-              or (slab or {}).get("skipped_why") or "")
-_sskip = int((slab or {}).get("skipped") or 0)
-if _sskip and basis in ("slab", "none"):
-    unmeasured += _sskip
-    _unm_why.append("skipped the slab phase %d - %s"
-                    % (_sskip, ((slab or {}).get("skipped_why")
-                                or _slab_skip)[:110]))
-elif _slab_skip and basis == "none" and not ok:
-    unmeasured += 1
-    _unm_why.append("the slab could not be measured - " + _slab_skip[:120])
 out = {
-    "_why": "**it records the AFILE oracle confirming run**. "
+    "_why": "**it records the leak-oracle confirming run**. "
             "On a new overlay it sends the exact seed execution that produced the report N times and "
             "the declared control (or base seed) N times. Reproduction N/N and control 0/N "
             "is confirmed. This value does not change the verdict - RESULT counts the automatic verdicts "
@@ -1794,23 +1236,15 @@ out = {
     "notraffic_reported": nt_hit, "notraffic_runs": nt_runs,
     "notraffic_heads": sorted(set(nt_heads))[:8],
     "notraffic_unmeasured": nt_unm,
-    "slab_confirm": slab or None,
-    "control_phase_note": ("slab not measured" if basis == "slab" else ""),
-    "notraffic_phase_note": ("slab not measured" if basis == "slab" else ""),
-    "alone_phase_note": ("slab not measured" if basis == "slab" else ""),
     "unmeasured": unmeasured,
     "unmeasured_why": _unm_why,
-    "slab_skip": _slab_skip,
     "unjudged_phases": _unj,
     "leak_unjudged": _lunj,
     "leak_same_key": _lsame,
     "leak_background": {k: sorted(set(v))[:8] for k, v in _lbg.items()},
     "leak_key_basis": "the frame signature (the symbol names) - a crc is based on the object's content, so "
-                      "it is not compared between runs (probe_oracle.py:546 · 547 · 573)",
+                      "it is not compared between runs (leak_oracle.py)",
     "notraffic_ran_n": nt_runs,
-    "control_evidence": (("the control inside leak_slab was quiet %d/%d"
-                          % (int(slab.get("reported") or 0), n))
-                         if basis == "slab" else ""),
     "sanitizer_only": san_only,
     "verdict": ("running" if not (_done or not os.environ.get("CONFIRM_ONLY"))
                 else ("not measured(a place to run again)" if unmeasured
@@ -1954,20 +1388,6 @@ PY
   fi
 fi
 
-if [ "$HAS_LEAK" = 1 ] && [ "$VERDICT" != reported ] && [ "$VERDICT" != oracle_hit ] && [ "$VERDICT" != crashed ]    && [ "$SRV_DEAD" != 1 ] && [ -z "$SETUP_FAIL" ] && [ "${LEAK_SLAB:-1}" = 1 ]; then
-  if ! labcheck_ok leak_slab; then
-    echo " skipping the slab leak runner - $LABCHECK_WHY"
-    LEAK_SLAB_SKIPPED="$LABCHECK_WHY"
-  else
-    . "$S4/bin/leak_slab.sh"
-    if leak_slab "${HIT_DIR:-$MUT}/${HIT_N:-0}"; then
-      VERDICT=reported
-      echo " * the slab objects grow with every repeat and the control is quiet - it is a leak report"
-      echo "     **It goes as far as \"it grew\". Whether it is a vulnerability is for a person to say.**"
-    fi
-  fi
-fi
-
 case "$VERDICT" in
   exhausted)     VERDICT=not_reproduced ;;
   blocked|error) VERDICT=not_reproduced; RUN_STATE="run failed" ;;
@@ -1984,15 +1404,14 @@ fi
 judge_env() {
   NDROVE="$NDROVE" NORACLE="$NORACLE" TUNED="$TUNED" KTUNE="$KTUNE" RUN_STATE="$RUN_STATE" \
   LEAK_UNVERIFIED="$LEAK_UNVERIFIED" \
-  AFILE="$AFILE" HAS_ASSERT="$HAS_ASSERT" \
+  AFILE="$AFILE" \
   TIMEUP="$TIMEUP" TIME_BUDGET="$TIME_BUDGET" FUZZ_S="$FUZZ_S" BATCHES="$((BATCH + 1))" \
   LIMIT_HIT="$LIMIT_HIT" LIMIT="$LIMIT" JUDGE_NOTE="${JUDGE_NOTE:-}" AT="${AT:-}" \
   TUNE_FAIL="$TUNE_FAIL" TRIALS="$TRIALS" NEXEC="$NEXEC" SETUP_FAIL="$SETUP_FAIL" \
   KCMDLINE="$KCMDLINE" REBOOT_BEFORE="${REBOOT_BEFORE:-1}" \
-  HAS_PROBE="$HAS_PROBE" HAS_LEAK="$HAS_LEAK" HAS_LOG="$HAS_LOG" \
+  HAS_LEAK="$HAS_LEAK" \
   OBSDIR="$OBSDIR" MUTROOT="$MUT" BASELINE_POLLUTED="${BASELINE_POLLUTED:-0}" \
   HARNESS_SOURCE="${HARNESS_SOURCE:-current}" \
-  LEAK_SLAB_SKIPPED="${LEAK_SLAB_SKIPPED:-}" \
   INPUT_UNRESP="$INPUT_UNRESP" INPUT_UNRESP_FILE="$INPUT_UNRESP_FILE" \
   PREP="$PREP" S2="$S2" S4="$S4" \
     "$@"
@@ -2096,13 +1515,13 @@ def reports(kind):
 
 _SETUP_FAIL = os.environ.get("SETUP_FAIL") or ""
 
-_ajudged = []
+_leak_judged = []
 _af = os.environ.get("AFILE") or ""
 if _af and P(_af).is_file():
     for _l in P(_af).read_text(errors="replace").splitlines():
         if _l.strip():
             try:
-                _ajudged.append(json.loads(_l))
+                _leak_judged.append(json.loads(_l))
             except ValueError:
                 pass
 
@@ -2151,12 +1570,9 @@ d = {
                   "not_applied": (os.environ.get("TUNE_FAIL") or "").split(),
                   "cmdline_extra": os.environ.get("KCMDLINE") or "",
                   "rebooted_before": os.environ.get("REBOOT_BEFORE", "1") == "1"},
-    "assert_judged": _ajudged,
-    "assert_reports_why": "it is the bin for the reports of **all** the AFILE oracles (assert · probe · leak · log). "
-                          "For the kind, see each entry's `oracle_kind`.",
-    "assert_reports": [r for r in _ajudged if r.get("verdict") == "reported"],
-    "assert_contradicted": [r for r in _ajudged
-                            if r.get("verdict") == "control_contradicts"],
+    "leak_judged": _leak_judged,
+    "leak_reports_why": "kmemleak rows judged from the final scan against the target backtrace.",
+    "leak_reports": [r for r in _leak_judged if r.get("verdict") == "reported"],
     "target_reports": reports("target"),
     "in_scope_reports": reports("in_scope"),
     "out_of_scope_reports": reports("out_of_scope"),
@@ -2171,66 +1587,14 @@ d = {
     "run": prov(),
     "_stamp": stamp4(sys.argv[17] if len(sys.argv) > 17 else None),
 }
-_ls = P(f"{res[:-5]}.leakslab.json")
-if _ls.is_file():
-    try:
-        d["leak_slab"] = json.loads(_ls.read_text())
-    except Exception:
-        d["leak_slab"] = {"verdict": "unjudged", "why": "could not read the file"}
-    if d["leak_slab"].get("verdict") == "reported":
-        d["indeterminate_reports"] = (d.get("indeterminate_reports") or []) + [{
-            "oracle_kind": "leak",
-            "source": "slab",
-            "head": "the slab objects grew with every repeat (separately from kmemleak)",
-            "caches": d["leak_slab"].get("hit"),
-            "runs": d["leak_slab"].get("runs"),
-            "why": d["leak_slab"].get("_why"),
-            "indeterminate_why": "slab growth is supporting evidence until its cache matches the card/oracle allocation or a target kmemleak object"}]
 
 def oracle_runs():
     runs = {"kinds": [], "_why":
             "**how many times each kind worked**. If `fired_any` is false, the "
             "'not reproduced' of this pair is not a refutation - the oracle did not run once "
-            ". The material: <execution>/probe.*.json · <execution>/leak.json · "
-            "dmesg/*.obs.json · the verdict rows of AFILE"}
+            ". The material: <execution>/leak.json and the leak verdict rows."}
     mroot = os.environ.get("MUTROOT") or ""
     dirs = sorted(glob.glob(mroot + "*/[0-9]*")) if mroot else []
-    if os.environ.get("HAS_PROBE") == "1":
-        runs["kinds"].append("probe")
-        pr = {"judged": 0, "violated": 0, "satisfied": 0, "unjudged": 0,
-              "attached": 0, "control_judged": 0, "control_satisfied": 0,
-              "values_read": 0, "predicates": []}
-        for _md in dirs:
-            for who in ("trigger", "control"):
-                q = P(_md) / f"probe.{who}.json"
-                if not q.is_file():
-                    continue
-                try:
-                    x = json.loads(q.read_text())
-                except Exception:
-                    continue
-                v = x.get("verdict")
-                if who == "trigger":
-                    pr["judged"] += 1
-                    pr[v if v in ("violated", "satisfied") else "unjudged"] += 1
-                    for o in (x.get("oracles") or []):
-                        pr["attached"] += 1 if o.get("attach") else 0
-                        if o.get("predicate") and o["predicate"] not in pr["predicates"]:
-                            pr["predicates"].append(o["predicate"])
-                else:
-                    pr["control_judged"] += 1
-                    pr["control_satisfied"] += 1 if v == "satisfied" else 0
-        obs = glob.glob(os.path.join(os.environ.get("OBSDIR") or ".",
-                                     f"{cid}.{kern}.*.trigger.obs.json"))
-        for q in obs:
-            try:
-                x = json.loads(P(q).read_text())
-            except Exception:
-                continue
-            if any(x.get("probes") or {}):
-                pr["values_read"] += 1
-        pr["predicates"] = pr["predicates"][:4]
-        runs["probe"] = pr
     if os.environ.get("HAS_LEAK") == "1":
         runs["kinds"].append("leak")
         lk = {"scans": 0, "scan_ran": 0, "objects_seen": 0, "reported": 0,
@@ -2253,38 +1617,13 @@ def oracle_runs():
             if x.get("verdict") in ("violated", "reported"):
                 lk["control_compared"] += 1
         runs["leak"] = lk
-    if os.environ.get("HAS_ASSERT") == "1":
-        runs["kinds"].append("assert")
-        runs["assert"] = {
-            "compared": len(_ajudged),
-            "reported": len([r for r in _ajudged if r.get("verdict") == "reported"]),
-            "control_contradicted": len([r for r in _ajudged
-                                         if r.get("verdict") == "control_contradicts"]),
-            "unjudged": len([r for r in _ajudged
-                             if r.get("verdict") not in ("reported",
-                                                         "control_contradicts")])}
-    if os.environ.get("HAS_LOG") == "1":
-        runs["kinds"].append("log")
-        runs["log"] = {"judged": len([r for r in _ajudged
-                                      if r.get("oracle_kind") == "log"])}
-    fired = {
-        "probe": (runs.get("probe") or {}).get("judged", 0) > 0,
-        "leak": (runs.get("leak") or {}).get("scan_ran", 0) > 0,
-        "assert": (runs.get("assert") or {}).get("compared", 0) > 0,
-        "log": (runs.get("log") or {}).get("judged", 0) > 0,
-    }
+    fired = {"leak": (runs.get("leak") or {}).get("scan_ran", 0) > 0}
     runs["fired"] = {k: v for k, v in fired.items() if k in runs["kinds"]}
     runs["fired_any"] = any(runs["fired"].values()) if runs["kinds"] else None
     missed = []
     for k, v in runs["fired"].items():
         if not v:
             missed.append(f"{k}: there is no record of it firing")
-    if os.environ.get("LEAK_SLAB_SKIPPED"):
-        missed.append("leak(slab): " + os.environ["LEAK_SLAB_SKIPPED"])
-    _lsv = (d.get("leak_slab") or {}).get("verdict")
-    if _lsv == "measure_failed":
-        missed.append("leak(slab): the measurement failed - "
-                      + str((d.get("leak_slab") or {}).get("_why"))[:120])
     runs["not_measured"] = missed
     runs["all_measured"] = not missed
     return runs
@@ -2417,43 +1756,6 @@ def _leak_head(o):
     return f"LEAK: kmemleak object {o.get('size')}B"
 
 
-def _anchor(o):
-    fns, files, caches = [], [], []
-    at = str(o.get("attach") or "")
-    if ":" in at:
-        _k, _v = at.split(":", 1)
-        if _k.startswith("kprobe") or _k.startswith("kretprobe"):
-            fns.append(_v.split("+")[0])
-        else:
-            caches.append(_v)
-    for _m in re.finditer(r"([a-z0-9_]+(?:/[a-z0-9_]+)*\.[ch]):[0-9]+",
-                          json.dumps(o, ensure_ascii=False)):
-        if _m.group(1) not in files:
-            files.append(_m.group(1))
-    return fns, files, caches
-
-
-def _where(fns, files):
-    for f in fns:
-        if f in _TFN:
-            return "target", f"the probe point {f} is the target function", "target function"
-    for f in files:
-        if f in _TFILE:
-            return ("target", f"the {f} the oracle points at is the file of the target function",
-                    "target file")
-    _sc = _scope_map()
-    for f in fns:
-        if f in _sc:
-            return "in_scope", f"{f} is inside the S0 scope but is not the target function", None
-    for f in files:
-        if str(f).startswith(_KNFSD):
-            return ("in_scope",
-                    f"{f} is inside the S0 scope but is not the file of the target function", None)
-    return "out_of_scope", ("the place the oracle points at is neither the target nor in scope"
-                            if (fns or files) else
-                            "could not find the place the oracle points at in the record"), None
-
-
 def _ctl(rec):
     c = rec.get("control") or {}
     ors = c.get("oracles") if isinstance(c, dict) else None
@@ -2467,10 +1769,10 @@ def _ctl(rec):
 _LKR = (d.get("oracle_runs") or {}).get("leak") or {}
 _afile_new = {"target": 0, "in_scope": 0, "out_of_scope": 0}
 _afile_seen = set()
-for _r in _ajudged:
+for _r in _leak_judged:
     if _r.get("verdict") != "reported":
         continue
-    _ok = _r.get("oracle_kind") or "assert"
+    _ok = _r.get("oracle_kind") or "leak"
     _tg = _r.get("trigger") or {}
     _cn, _cm = _ctl(_r)
     if _ok == "leak":
@@ -2499,68 +1801,11 @@ for _r in _ajudged:
             })
             _afile_new[_kind] += 1
         continue
-    _ors = _tg.get("oracles") if isinstance(_tg.get("oracles"), list) else [_tg]
-    for _i, _o in enumerate(_ors or []):
-        if not isinstance(_o, dict):
-            continue
-        if (_o.get("verdict") or "violated") != "violated":
-            continue
-        _key = (_ok, _r.get("n"), _r.get("trial"), _i)
-        if _key in _afile_seen:
-            continue
-        _afile_seen.add(_key)
-        _fns, _files, _caches = _anchor(_o)
-        _kind, _wwhy, _grade = _where(_fns, _files)
-        _head = (f"{_ok.upper()}: {_o.get('predicate') or _o.get('field') or '?'}"
-                 + (f" @ {_o.get('attach')}" if _o.get("attach") else "")
-                 + (f" @ step {_o.get('step')}" if _o.get("step") is not None else ""))
-        d.setdefault(f"{_kind}_reports", []).append({
-            "oracle_kind": _ok, "head": _head,
-            "predicate": _o.get("predicate"), "field": _o.get("field"),
-            "spec": _o.get("spec"), "attach": _o.get("attach"),
-            "step": _o.get("step"), "lhs": _o.get("lhs"), "rhs": _o.get("rhs"),
-            "violations": _o.get("violations"), "violated_why": _o.get("why"),
-            "anchor_fns": _fns, "anchor_files": _files, "anchor_caches": _caches,
-            "scope_why": _wwhy, "grade": _grade,
-            "execution": _r.get("n"), "trial": _r.get("trial"),
-            "control_satisfied": f"{_cn}/{_cm}",
-            "_why": "**it is a report a machine computed an expression for** (not a sanitizer report). "
-                    "There is no allocation stack, so the strand was told by **the place the oracle "
-                    "points at** - that basis is in `scope_why`.",
-        })
-        _afile_new[_kind] += 1
 if any(_afile_new.values()):
     d["afile_reports_added"] = _afile_new
 
-_pending_slab = [r for r in (d.get("indeterminate_reports") or [])
-                 if r.get("oracle_kind") == "leak" and r.get("source") == "slab"]
-for _sr in _pending_slab:
-    _matched, _cache_why = _s4_oracle.slab_target_match(
-        _sr, d.get("target_reports") or [])
-    if not _matched:
-        continue
-    _sr["caches"] = _matched
-    _sr["cache_match"] = _cache_why
-    _sr.pop("indeterminate_why", None)
-    d["indeterminate_reports"].remove(_sr)
-    d.setdefault("target_reports", []).append(_sr)
 d["report_counts"]["target"] = len(d.get("target_reports") or [])
 d["report_counts"]["indeterminate"] = len(d.get("indeterminate_reports") or [])
-
-_oracles = _HAR.get("oracle") or []
-_oracles = _oracles if isinstance(_oracles, list) else [_oracles]
-_ospec = " ".join(str(o.get("spec") or "") for o in _oracles if isinstance(o, dict))
-_oatt = next((str(o.get("attach") or "") for o in _oracles
-              if isinstance(o, dict) and o.get("attach")), "")
-for _tr in (d.get("target_reports") or []):
-    if _tr.get("grade") or _tr.get("frames") or _tr.get("oracle_kind") != "leak":
-        continue
-    _f2, _fl2, _c2 = _anchor({"spec": _ospec, "attach": _oatt})
-    _k2, _w2, _g2 = _where(_f2, _fl2)
-    _tr["grade"] = _g2
-    _tr["scope_why"] = _w2 + " (a leak that fired on a slab count - with no allocation stack, the harness's "
-    _tr["scope_why"] += "it was told by the place the leak oracle points at)"
-    _tr["anchor_files"] = _fl2
 
 _lkun = os.environ.get("LEAK_UNVERIFIED") or ""
 if _lkun:
@@ -2611,18 +1856,6 @@ if d.get("verdict") == "reported" and \
             f"**{_nlk} kmemleak leaks** - they remain in the final scan and the allocation stack goes through the target "
             f"function (baseline objects {_lk.get('baseline_objects', 0)} · "
             f"seed executions compared with the control {_lk.get('control_compared', 0)})")
-    if any(r.get("source") == "slab" for r in (d.get("target_reports") or [])):
-        _parts.append("**the slab object count grew** - see the `leak_slab` field (it is a basis separate "
-                      "from kmemleak)")
-    for _k2, _nm in (("probe", "probe"), ("assert", "response assertion"), ("log", "log")):
-        _hits = [r for r in (d.get("target_reports") or [])
-                 if r.get("oracle_kind") == _k2]
-        if _hits:
-            _h1 = _hits[0]
-            _parts.append(
-                f"**{len(_hits)} {_nm} oracle violations** - the condition "
-                f"`{_h1.get('predicate') or _h1.get('field')}` broke and the control "
-                f"satisfied it {_h1.get('control_satisfied')} ({_h1.get('scope_why')})")
     if _parts:
         d["verdict_why"] = (" · ".join(_parts)
                             + ". **Whether it is a vulnerability is for a person to say.** Which oracle the basis "
@@ -2630,7 +1863,7 @@ if d.get("verdict") == "reported" and \
     else:
         d["verdict_why"] = (
             "**it is reported but the basis could not be found in the record.** There is neither a sanitizer report "
-            "nor an AFILE oracle row - this verdict has to be checked by a person.")
+            "nor a kmemleak verdict row - this verdict has to be checked by a person.")
 elif d.get("verdict_downgraded"):
     d["verdict_why"] = (
         "the oracle broke but **that place is not the target** - "
@@ -2680,7 +1913,7 @@ if not _DC:
                              "report of the fixture window was raised")
 
 _cfp = P(f"{out}/fuzz/{cid}.{kern}.afile_confirm.json")
-_afile_kinds = sorted({r.get("oracle_kind") for r in _ajudged
+_afile_kinds = sorted({r.get("oracle_kind") for r in _leak_judged
                        if r.get("verdict") == "reported" and r.get("oracle_kind")})
 if _afile_kinds:
     try:
@@ -2788,9 +2021,8 @@ print(f"    verdict={verdict}/{os.environ.get('RUN_STATE') or 'ran'}  {nrun} see
       f"· oracle failed {os.environ.get('NORACLE', '0')})  "
       f"reports target {rt} · in_scope {rs} · out_of_scope {ro}"
       f" · background {len(reports('background'))}"
-      + (f"  assertion reports {len([r for r in _ajudged if r.get('verdict') == 'reported'])}"
-         f" · control refuted {len([r for r in _ajudged if r.get('verdict') == 'control_contradicts'])}"
-         if _ajudged else ""))
+      + (f"  kmemleak reports {len([r for r in _leak_judged if r.get('verdict') == 'reported'])}"
+         if _leak_judged else ""))
 if _SETUP_FAIL:
     print(f"    !! stopped on a setup failure - {_SETUP_FAIL}")
     print(f"       this result is not a basis for 'it did not reproduce on {kern}'. Fix the facility and "
@@ -2820,8 +2052,8 @@ d = {"cand_id": H.get("cand_id"), "kernel": kern,
      "rng_seed": seed, "reported_execution": int(hit) if str(hit).lstrip("-").isdigit() else None,
      "verdict_file": pathlib.Path(res).name,
      "oracle": [{k: v for k, v in (x or {}).items()
-                 if k in ("kind", "spec", "predicate", "control", "where",
-                          "object", "mask", "point", "probe", "assert")}
+                 if k in ("kind", "spec", "control", "where",
+                          "object")}
                 for x in o],
      "_why": "**it is the oracle specification that produced the report**. Even if a regeneration replaces it, "
              "a re-measurement uses the pinned harness and this random seed - so the execution that produced the "

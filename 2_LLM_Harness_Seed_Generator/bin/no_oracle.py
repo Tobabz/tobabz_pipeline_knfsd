@@ -1,24 +1,17 @@
 #!/usr/bin/env python3
 """**A kind-by-kind refusal reason is required for "there is no oracle"**.
 
-
-
-
-
-
 So two things are done:
 
-  (1) one line per kind (sanitizer · assert · probe · leak) is taken in
+  (1) one line per kind (sanitizer · leak) is taken in
      `oracle.no_oracle_why`. A missing one is a **static refusal** (not a hold) - the feedback asks again.
   (2) if that reason claims **a measured lab fact**, a machine compares it. On a disagreement that fact
      is attached and it asks again. It does not argue with reasoning - it looks at **facts only**.
 
 The facts it compares with (all taken from the lab and the kernel):
 
-  · probe   - the cache names in the lab's `/proc/slabinfo` · whether a tracefs kprobe is possible
   · leak    - `kernels.<kernel>.kmemleak` in `lab.json` (measured in the .config)
   · sanitizer - which sanitizer labs are on this round (`enabled` in lab.json)
-  · assert  - **how many fields** that candidate's procedure has in its response (the XDR table)
 """
 import json
 import os
@@ -31,7 +24,7 @@ ROOT = HERE.parent.parent
 PREP = ROOT / "0_Pipeline_Preparation"
 sys.path.insert(0, str(HERE))
 
-KINDS = ("sanitizer", "assert", "probe", "leak")
+KINDS = ("sanitizer", "leak")
 
 DENY = re.compile(r"\bno\b|\bnone\b|\bnot\b|n't\b|\bcannot\b|\bwithout\b|\bmissing\b|\bnothing\b|"
                   r"\babsent\b|\blacks?\b|\blacking\b|\bunavailable\b|\bunsupported\b|disabl\w*|\binactive\b|\bunable\b|\bnever\b|\boff\b", re.I)
@@ -41,15 +34,6 @@ SAYS = {
                             r"(?:lab|kernel|build|config|enabled|disabl\w*|absent|off)"
                             r"|(?:lab|kernel|build|config)[^.]{0,30}"
                             r"(?:KASAN|KCSAN|KMSAN|UBSAN)", re.I),
-    "assert": re.compile(r"void|result\s*(?:is\s*)?empty|response[^.]{0,10}"
-                         r"\b(?:no|none|not one)\b[^.]{0,10}"
-                         r"\b(?:field|fields|value|values)\b|\b(?:field|fields)\b[^.]{0,10}\b(?:no|none|not one)\b",
-                         re.I),
-    "probe": re.compile(r"(?:probe|observation)\s*point[^.]{0,10}\b(?:no|none|absent|missing)\b|\b(?:no|not|cannot|without|lacks?|missing)\b[^.]{0,16}(?:probe|observation)\s*point|"
-                        r"(?:kprobe|tracepoint|tracefs)[^.]{0,20}"
-                        r"\b(?:no|not|none|cannot|unable|unavailable|missing)\b|\b(?:cannot|can't|unable|no|without|lacks?|missing)\b[^.]{0,24}(?:kprobe|tracepoint|tracefs)|"
-                        r"slab[^.]{0,10}cache[^.]{0,14}\b(?:no|none|not|absent|missing)\b",
-                        re.I),
     "leak": re.compile(r"kmemleak[^.]{0,30}(?:off|inactive|disabled|not set|"
                        r"CONFIG|build|config|unsupported|unavailable)|"
                        r"(?:lab|kernel)[^.]{0,20}(?:kmemleak[^.]{0,20}\b(?:no|none|absent|missing)\b|\b(?:no|none|without|lacks?|missing)\b[^.]{0,12}kmemleak)", re.I),
@@ -70,13 +54,7 @@ def facts(kernel="kasan"):
     out = {"kernel": kernel,
            "sanitizer_labs": sorted(k for k, v in ks.items()
                                     if v.get("enabled", True) and k != "gcov"),
-           "kmemleak": {k: bool(v.get("kmemleak")) for k, v in ks.items()},
-           "slab_caches": None}
-    try:
-        import probe_oracle as PROBEO
-        out["slab_caches"] = PROBEO.nfs_slab_caches(kernel) or []
-    except Exception:
-        pass
+           "kmemleak": {k: bool(v.get("kmemleak")) for k, v in ks.items()},}
     return out
 
 
@@ -91,27 +69,6 @@ def mentioned(rec):
     for t in txt:
         out |= set(_ID.findall(t))
     return out
-
-
-def resp_fields(rec, T):
-    h = (rec or {}).get("hypothesis") or {}
-    n, ex = 0, []
-    for s in h.get("trigger") or []:
-        if s.get("how") != "rpc":
-            continue
-        pg, pc = s.get("prog"), s.get("proc")
-        if str(pg or "").startswith("nfs4"):
-            n += 1
-            ex.append(f"resp.ops[{pc}].status")
-            continue
-        try:
-            _p, _v, _nn, _a, res = T.proc(pg, pc)
-            ps = sorted({x["path"] for x in T.op_leaves(res) if x.get("path")})
-        except Exception:
-            continue
-        n += len(ps)
-        ex += [f"resp.{x}" for x in ps[:3]]
-    return n, ex[:6]
 
 
 def check(rec, why, T=None, kernel="kasan", fx=None):
@@ -129,15 +86,6 @@ def check(rec, why, T=None, kernel="kasan", fx=None):
                             "CONFIG_DEBUG_KMEMLEAK=y · AUTO_SCAN=y)",
                     "why": "if it means the lab cannot see it, that is wrong. Judge again by whether the "
                            "object loses its references, and if it still does not work, write **a reason about the object**"})
-    t = deny("probe")
-    if t and f.get("slab_caches"):
-        out.append({"kind": "probe", "claim": t[:200],
-                    "fact": "the lab has "
-                            f"{len(f['slab_caches'])} slab caches that can be read: "
-                            + " · ".join(f["slab_caches"][:6])
-                            + " · a tracefs kprobe can be used too",
-                    "why": "if it means there is no observation point, that is wrong. Judge again by whether the "
-                           "object count of a cache or a function argument can be compared with an expected value"})
     t = deny("sanitizer")
     if t:
         named = [k for k in ("kasan", "kcsan", "kmsan")
@@ -148,16 +96,6 @@ def check(rec, why, T=None, kernel="kasan", fx=None):
                                 f"(lab.json enabled)",
                         "why": "if it means there is no lab, that is wrong - judge again by whether that "
                                "kernel reports that defect"})
-    t = deny("assert")
-    if t and T is not None:
-        n, ex = resp_fields(rec, T)
-        if n:
-            out.append({"kind": "assert", "claim": t[:200],
-                        "fact": f"this candidate's step has {n} fields in its response: "
-                                + " · ".join(ex),
-                        "why": "if it means it does not show in the response, write what cannot be told "
-                               "with those fields (a 'there is none' with no basis is not "
-                               "accepted)"})
     return out
 
 
@@ -169,8 +107,6 @@ def main(argv):
     ap.add_argument("for_s2")
     ap.add_argument("--kernel", default=os.environ.get("KERNEL", "kasan"))
     a = ap.parse_args(argv[1:])
-    import seed as S
-    T, R = S.load()
     g = json.loads(pathlib.Path(a.gen).read_text())
     rec = None
     for l in pathlib.Path(a.for_s2).read_text().splitlines():
@@ -180,7 +116,7 @@ def main(argv):
     why = (g.get("oracle") or {}).get("no_oracle_why") or {}
     miss = [k for k in KINDS if not str(why.get(k) or "").strip()]
     print("missing reasons:", miss or "none")
-    for c in check(rec, why, T, a.kernel):
+    for c in check(rec, why, kernel=a.kernel):
         print(f"  ✗ {c['kind']}: {c['fact']}")
     return 1 if miss else 0
 

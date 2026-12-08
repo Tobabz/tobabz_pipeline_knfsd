@@ -42,15 +42,6 @@ if p.is_file():
     s = (d.get("source_execution") or d.get("source_mutation") or "").rstrip("/")
     if s and s.split("/")[-1].isdigit():
         print(s.split("/")[-1]); raise SystemExit
-a = R / f"4_fuzz/fuzz/dmesg/{cid}.{kern}.assert.jsonl"
-if a.is_file():
-    for l in a.read_text().splitlines():
-        try:
-            r = json.loads(l)
-        except Exception:
-            continue
-        if r.get("verdict") == "reported" and isinstance(r.get("n"), int):
-            print(r["n"]); raise SystemExit
 j = R / f"4_fuzz/fuzz/{cid}.{kern}.jsonl"
 if j.is_file():
     for l in j.read_text().splitlines():
@@ -106,7 +97,7 @@ run_fuzz() {
 
 if [ "$PER_RUN" = 1 ]; then
   ALONE=1
-  if ! python3 2_LLM_Harness_Seed_Generator/bin/assert_oracle.py --control-seed \
+  if ! python3 2_LLM_Harness_Seed_Generator/bin/control_oracle.py --control-seed \
        "$MUT/harness.json" "$MUT/seed.json" /tmp/.ctl.$$ >/dev/null 2>&1; then
     ALONE=0
     echo "   (there is no declared control - the control run is the harness_alone. The alone phase is skipped)"

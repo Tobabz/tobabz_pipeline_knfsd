@@ -265,10 +265,10 @@ python3 "$S3/bin/gcov_calls.py" "$OUT/gcov/$cid.tar.gz" "$OUT/gcov/$cid.json" \
 
 CTRL_RUN=""
 if [ "${S2_PRECISION_REFEREE:-0}" != 1 ] && \
-   python3 "$S2/bin/assert_oracle.py" --has-control "$H" >/dev/null 2>&1; then
+   python3 "$S2/bin/control_oracle.py" --has-control "$H" >/dev/null 2>&1; then
   echo "  a machine oracle with a control - running the control request too (it is outside the gcov window)"
   CSD="$OUT/run/$cid.control.seed.json"
-  if python3 "$S2/bin/assert_oracle.py" --control-seed "$H" "$SD" "$CSD" \
+  if python3 "$S2/bin/control_oracle.py" --control-seed "$H" "$SD" "$CSD" \
        | sed 's/^/    /'; then
     fx_reset
     cli "cat > $GUEST_LAB/2/seeds/$cid/0001.json" < "$CSD" || exit 1
@@ -380,7 +380,6 @@ out["isolation"] = {
 out["ops"] = [{"step": st.get("i"), "ops": st.get("ops_statuses"),
                "missed": st.get("ops_expect_missed")}
               for st in (run.get("steps") or []) if st.get("ops_statuses")]
-out["oracle_steps"] = run.get("oracle_steps") or []
 out["oracle_observed"] = run.get("oracle_observed") or []
 if unknown:
     out["oracle_match_unmapped"] = unknown
@@ -406,8 +405,7 @@ elif not out["drove_path"]:
                        + (f" (op {_om[0].get('op')}: got "
                           f"{_om[0].get('observed')} != expected {_om[0].get('expect')}"
                           + (f", and {len(_om) - 1} more" if len(_om) > 1 else "")
-                          + ")" if _om else "")
-                       + f" (the oracle steps {out['oracle_steps']} were left out of this verdict)")
+                          + ")" if _om else ""))
 elif out["reach"] == "reached":
     out["gate"], out["gate_why"] = "pass", None
 elif out["measurable_n"] == 0 and out["uninstrumented"]:

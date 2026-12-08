@@ -22,7 +22,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import assert_oracle as ASSERT
+import control_oracle as CONTROL
 import seed as S
 
 
@@ -202,8 +202,8 @@ def _diff_paths(a, b, p=""):
 
 def check_answer(ans, h, sd):
     c = ans.get("control")
-    if not c or not (ASSERT.ctl_map(c, "args", "path")
-                     or ASSERT.ctl_map(c, "slots", "name")
+    if not c or not (CONTROL.ctl_map(c, "args", "path")
+                     or CONTROL.ctl_map(c, "slots", "name")
                      or c.get("repeat") is not None):
         w = "no control was written"
         if ans.get("cannot_why"):
@@ -212,17 +212,17 @@ def check_answer(ans, h, sd):
     h2 = json.loads(json.dumps(h))
     k = 0
     for o in (h2.get("oracle") or []):
-        if (o.get("kind") or "") in ASSERT.CONTROL_KINDS:
+        if (o.get("kind") or "") in CONTROL.CONTROL_KINDS:
             o["control"] = _ctl_pairs(c)
             k += 1
     if not k:
         return False, ("the oracle kind of this harness does not use a control "
                        + str([o.get("kind") for o in (h2.get("oracle") or [])])), None
-    if not ASSERT.controls_of(h2):
+    if not CONTROL.controls_of(h2):
         return False, ("the field name of the control is empty (args and slots are arrays of pairs)"), None
-    nv, what = ASSERT.control_seed(h2, sd)
+    nv, what = CONTROL.control_seed(h2, sd)
     nv2 = {x: v for x, v in nv.items() if x != "_control"}
-    hc, hwhat = ASSERT.control_harness(h2)
+    hc, hwhat = CONTROL.control_harness(h2)
     if hwhat:
         i = int(c.get("step", 0) or 0)
         st = (h.get("steps") or [])
@@ -313,7 +313,7 @@ def cmd_apply(a):
             bak.write_text(json.dumps(h, ensure_ascii=False, indent=1) + "\n",
                            encoding="utf-8")
         h2["control_declared"] = {
-            "kinds": sorted({o.get("kind") for o in ASSERT.controls_of(h2)}),
+            "kinds": sorted({o.get("kind") for o in CONTROL.controls_of(h2)}),
             "by": " the control-only call", "at": now(), "changes": why}
         hp.write_text(json.dumps(h2, ensure_ascii=False, indent=1) + "\n",
                       encoding="utf-8")
