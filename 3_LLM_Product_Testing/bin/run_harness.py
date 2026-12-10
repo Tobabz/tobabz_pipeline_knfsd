@@ -1620,11 +1620,7 @@ def run(harness, sd, T, R, lab, log):
         miss = [s for s in steps if not s["match"]]
         rec["drove_path"] = not miss
         rec["first_mismatch"] = (miss[0]["i"] if miss else None)
-        rec["oracle_observed"] = [
-            {"i": s["i"], "proc": s.get("proc"), "expect_reply": s.get("expect_reply"),
-             "distinct": s.get("distinct"), "statuses": s.get("statuses"),
-             "matched_expect": s.get("match")}
-            for s in steps if s["i"] in ora]
+        rec["oracle_observed"] = []
     else:
         rec["drove_path"] = False
         rec["first_mismatch"] = len(steps)

@@ -540,9 +540,28 @@ def logged_stamp(rows):
     return None
 
 
+def s3_terminal(rd, cid):
+    stamp = attempt_stamp(rd, cid)
+    if not stamp:
+        return False
+    for row in reversed(jl(rd / "3_test/gate/given_up.jsonl")):
+        if row.get("cand_id") != cid:
+            continue
+        return logged_stamp(row.get("attempts")) == stamp
+    return False
+
+
 def s3_fresh(rd, cid):
+    if s3_terminal(rd, cid):
+        return True
     g = rd / "3_test/gate" / f"{cid}.jsonl"
-    if not (rd / "3_test/reach" / f"{cid}.json").is_file() or not g.is_file():
+    r = rd / "3_test/reach" / f"{cid}.json"
+    if not r.is_file() or not g.is_file():
+        return False
+    try:
+        if json.loads(r.read_text()).get("gate") != "pass":
+            return False
+    except (OSError, ValueError):
         return False
     return logged_stamp(jl(g)) == attempt_stamp(rd, cid)
 
@@ -1201,19 +1220,12 @@ def s4_chain(rd, kern, pairs, failed, worker=0, tag=None):
             log(rd, f"  (o) {cid}×{kern} - shaking it on a partial reach. A report that fires is "
                     f"valid, but one that does not fire is **not a refutation**")
         rc = s4_one(rd, cid, kern, logfile=lf, worker=worker, reach=reach)
-        if rc not in (0, 2, 5) and not res.is_file():
+        if rc not in (0, 2) and not res.is_file():
             log(rd, f"  (retry) {cid}×{kern} - rc={rc} and there is no result. Forced the {kern} lab "
                     f"down, bringing it up again and running it once more")
             lab(rd, "down", kern)
             lab_up(rd, [kern])
             rc = s4_one(rd, cid, kern, logfile=lf, worker=worker, reach=reach)
-        if rc == 5:
-            reason = s4_oracle_refusal(lf)
-            why = ("S4 could not judge this candidate's oracle specification: "
-                   + reason)
-            s4_result(rd, cid, kern, "not_run", why, run_state="not run")
-            log(rd, f"  (skip) {cid}×{kern} - {why}")
-            continue
         if rc == 3:
             failed.append({"kernel": kern, "cand_id": cid,
                            "why": "the facility check failed (rc=3): export fixtures are missing. "

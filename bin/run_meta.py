@@ -592,6 +592,8 @@ def run(round_dir):
         gaps = _jsonl(rd / "meta/s0_blanks.jsonl")
         prompt_rows = _jsonl(rd / "1_llm/triage_prompts/manifest.jsonl")
         prompt_files = {row["file"] for row in prompt_rows if row.get("file")}
+        prompt_file_by_name = {row["prompt"]: row["file"] for row in prompt_rows
+                               if row.get("prompt") and row.get("file")}
         if not conclusions or not gaps or not prompt_files:
             raise MetaError("meta inputs or the S1 prompt-file list are empty")
         pdir, commands_dir = rd / "meta/prompts", rd / "meta/commands"
@@ -642,6 +644,9 @@ def run(round_dir):
     try:
         raw = _json(commands_dir / "meta.json")
         edits = _commands(raw)
+        for edit in edits:
+            if edit["slot"] == "focus":
+                edit["scope"] = prompt_file_by_name.get(edit["scope"], edit["scope"])
         new_slots, new_focus, applied, manifest, gap_focus = _apply(
             rd, number, slots, focus, edits, conclusions, gaps, prompt_files)
     except (KeyError, MetaError, OSError, ValueError) as e:

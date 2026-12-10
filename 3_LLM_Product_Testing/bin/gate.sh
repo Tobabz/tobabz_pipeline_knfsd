@@ -91,7 +91,7 @@ for l in open(sys.argv[1]):
         r = json.loads(l)
     except ValueError:
         continue
-    if r.get("gate") in ("error", "restamped", "build_rejected", "regen_correction"):
+    if r.get("gate") in ("error", "restamped", "regen_correction"):
         continue
     if r.get("stamp") != sys.argv[2]:
         continue

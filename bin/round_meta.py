@@ -141,9 +141,9 @@ def _template_for(prompt, triage_run):
     }
 
 
-def _hunt_rows(rd, bid):
+def _hunt_rows(rd, bid, agents=AGENTS):
     out = {}
-    for agent in AGENTS:
+    for agent in agents:
         p = rd / "1_llm/hunt" / agent / f"{bid}.json"
         row = _json(p)
         _fields(row, ("bundle_id", "agent", "result", "findings", "refuted"), p)
@@ -284,7 +284,7 @@ def _candidate_outcome(rd, cid, candidate, verdicts, unverifiable, given_up,
                   for _p, r in fuzz]
     reports = [r for r, kind in attributed if kind == "target"]
     if reports:
-        return 5, "target", "s4", {
+        return 6, "target", "s4", {
             "reason": f"{len(reports)} S4 candidate x kernel result(s) contain target-attributed reports",
             "reports": [{"kernel": r["kernel"], "attribution": "target"} for r in reports],
             "pipeline_cause": False, "s3": s3_state,
@@ -401,7 +401,7 @@ def _candidate_outcome(rd, cid, candidate, verdicts, unverifiable, given_up,
         "expected S4, S3 given_up, or a machine-drop record")
 
 
-def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
+def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run, agents):
     candidates = _jsonl(rd / "1_llm/pool/candidates.jsonl")
     for i, candidate in enumerate(candidates, 1):
         _fields(candidate, ("cand_id", "state"),
@@ -448,7 +448,7 @@ def _conclusions(rd, round_state, bundles, prompt_manifest, triage_run):
         seen_ids.add(hid)
         prompt = _prompt_for(bundle, prompt_manifest)
         template = _template_for(prompt, triage_run)
-        hunts = _hunt_rows(rd, bid)
+        hunts = _hunt_rows(rd, bid, agents)
         lead_refuted, lead_cids, nonconfirming_cids = [], set(), set()
         for agent, hunt in hunts.items():
             for i, finding in enumerate(hunt["findings"]):
@@ -532,7 +532,7 @@ def _overlaps(rng, row):
             and not (rline[1] < line[0] or rline[0] > line[1]))
 
 
-def _s0_blanks(round_state, bundles, surface, prompt_manifest):
+def _s0_blanks(round_state, bundles, surface, prompt_manifest, classes):
     selected = set()
     for i, prompt in enumerate(prompt_manifest, 1):
         _fields(prompt, ("prompt", "file"), f"triage_prompts/manifest.jsonl row {i}")
@@ -542,20 +542,20 @@ def _s0_blanks(round_state, bundles, surface, prompt_manifest):
     selected_rows = [r for r in surface if r["file"] in selected]
     cited = set()
     for bundle in bundles:
-        classes = bundle.get("suspect_class") or []
-        unknown = sorted(set(classes) - set(CLASSES))
+        bundle_classes = bundle.get("suspect_class") or []
+        unknown = sorted(set(bundle_classes) - set(CLASSES))
         if unknown:
             raise TableError(f"{bundle.get('bundle_id')}: unknown suspect classes {unknown}")
         for row in selected_rows:
             if any(_overlaps(rng, row) for rng in (bundle.get("ranges") or [])):
-                cited.update((row["file"], row["fn"], cls) for cls in classes)
+                cited.update((row["file"], row["fn"], cls) for cls in bundle_classes)
     out = []
     seen_ids = set()
     for row in sorted(selected_rows, key=lambda r: (r["file"], r["line"], r["fn"])):
         score = pool.s0_location_score(row)
         label = "bypass" if row.get("bypass") else (
             row.get("gate") if row.get("gate") in ("G0", "G1", "G2") else "unknown")
-        for cls in CLASSES:
+        for cls in classes:
             key = (row["file"], row["fn"], cls)
             if key in cited:
                 continue
@@ -593,13 +593,19 @@ def build(round_dir, surface_path=None):
     for i, row in enumerate(surface):
         _fields(row, ("file", "fn", "line", "gate", "bypass", "e3"),
                 f"surface.jsonl row {i + 1}")
-    conclusions = _conclusions(rd, state, bundles, prompt_manifest, triage_run)
-    blanks, selected = _s0_blanks(state, bundles, surface, prompt_manifest)
+    agents = tuple(state.get("agents") or [
+        a for a in AGENTS if (rd / "1_llm/hunt" / a).is_dir()])
+    unknown_agents = sorted(set(agents) - set(AGENTS))
+    if not agents or unknown_agents or len(set(agents)) != len(agents):
+        raise TableError(f"invalid round agents: {agents} (unknown: {unknown_agents})")
+    conclusions = _conclusions(rd, state, bundles, prompt_manifest, triage_run, agents)
+    blanks, selected = _s0_blanks(state, bundles, surface, prompt_manifest, agents)
     ctext, btext = _dump_rows(conclusions), _dump_rows(blanks)
     manifest = {
         "format_version": 2,
         "round": state["round"],
         "select": state["select"],
+        "agents": list(agents),
         "selected_s0_files": selected,
         "counts": {"hypotheses": len(conclusions), "s0_blanks": len(blanks)},
         "hashes": {"conclusions.jsonl": _file_hash(ctext),

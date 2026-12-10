@@ -41,7 +41,8 @@ def restore(adir, gen, reach_path, cid):
             pass
     if not choices:
         return {"restored": False, "stage": 0, "why": "no measured attempt"}
-    score, src, reach = max(choices, key=lambda x: (x[0], str(x[1] or "~")))
+    score, src, reach = max(choices, key=lambda x: (x[0], x[1] is not None,
+                                                     str(x[1] or "")))
     if src is not None:
         gen = pathlib.Path(gen)
         (gen / "harness").mkdir(parents=True, exist_ok=True)
