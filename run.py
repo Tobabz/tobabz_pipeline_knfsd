@@ -971,7 +971,7 @@ def remeasure(rd):
         out = {}
         for r in jl(rd / "diag/remeasure.jsonl"):
             if r.get("cand_id"):
-                out[r["cand_id"]] = r.get("action") or "more_budget"
+                out[r["cand_id"]] = dict(r)
         _REMEAS[rd] = out
     return _REMEAS[rd]
 
@@ -1003,6 +1003,20 @@ def s4_budget(val, mul, default=None):
     return max(1, int(base * m))
 
 
+def s4_kcsan_repeat_seconds(rd, cid, kern, candidate_seconds=None):
+    if kern != "kcsan":
+        return None
+    row = remeasure(rd).get(cid) or {}
+    if row.get("action") != "more_budget":
+        return None
+    cap = candidate_seconds or 900
+    requested = row.get("kcsan_repeat_seconds") or cap
+    try:
+        return max(1, min(int(float(requested)), int(float(cap))))
+    except (TypeError, ValueError):
+        return None
+
+
 def s4_outer_timeout(candidate_seconds, confirm_seconds=900):
     try:
         return int(float(str(candidate_seconds).strip())) + int(confirm_seconds) + 120
@@ -1014,6 +1028,9 @@ def s4_one(rd, cid, kern, limit=None, rng_seed="0", logfile=None, worker=0,
            reach="full"):
     _env2 = {}
     _seconds = os.environ.get("CANDIDATE_LIMIT_S") or s4_budget_default() or "900"
+    _repeat_seconds = s4_kcsan_repeat_seconds(rd, cid, kern, _seconds)
+    if _repeat_seconds is not None:
+        _env2["KCSAN_REPEAT_SECONDS"] = str(_repeat_seconds)
     _confirm = int(os.environ.get("CONFIRM_LIMIT_S") or 900)
     _to = s4_outer_timeout(_seconds, _confirm)
     return sh(rd, ["bash", S4 / "bin/fuzz.sh", cid, kern],
@@ -1633,11 +1650,57 @@ def write_result(rd):
         try:
             _h = json.loads(_hp.read_text()) if _hp.is_file() else {}
             _pref = _O4.kernel_prefixes(_f.get("kernel"))
+            _f = _O4.hydrate_classified_reports(_f, rd / "4_fuzz/fuzz/dmesg")
             _f = _O4.rejudge_result(_f, _h, _bg_heads, _scope4, _pref)
         except Exception as _e:
             raise RuntimeError(f"could not rejudge {_f.get('cand_id')}×{_f.get('kernel')}: {_e}")
         _rejudged.append(_f)
     fuzz = _rejudged
+
+    def _round_agents(path, row):
+        return set(row.get("agents") or [
+            name for name in ("memory", "lifetime", "concurrency")
+            if (path / "1_llm/hunt" / name).is_dir()])
+
+    def _historical_report_results():
+        paths = []
+        current_number = int(st.get("round") or 0)
+        current_agents = _round_agents(rd, st)
+        for path in rd.parent.glob("round-*"):
+            suffix = path.name.split("-")[-1]
+            if not suffix.isdigit() or int(suffix) >= current_number:
+                continue
+            try:
+                old_state = state(path)
+            except Exception:
+                continue
+            if (old_state.get("state") == "done"
+                    and old_state.get("select") == st.get("select")
+                    and _round_agents(path, old_state) == current_agents):
+                paths.append(path.resolve())
+        for raw in str(os.environ.get("PRIOR_ROUNDS") or "").split(","):
+            if raw.strip():
+                paths.append(pathlib.Path(raw.strip()).resolve())
+        rows, seen_paths = [], set()
+        for path in paths:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            for result_path in sorted((path / "4_fuzz/fuzz").glob("*.json")):
+                if result_path.name.count(".") != 2:
+                    continue
+                try:
+                    row = json.loads(result_path.read_text())
+                    row = _O4.hydrate_classified_reports(
+                        row, path / "4_fuzz/fuzz/dmesg")
+                except (OSError, ValueError):
+                    continue
+                rows.append(row)
+        return rows
+
+    _report_occurrences = _O4.report_occurrences(
+        _historical_report_results() + fuzz)
+    _target_pair_novelty = _O4.target_pair_novelty(fuzz, _report_occurrences)
 
     def _is_bg(r):
         return _O4.result_background_why(r, _bg_heads)
@@ -1869,7 +1932,9 @@ def write_result(rd):
           f"| the S4 verdict - **the oracle did not fire** (it could not be measured ) "
           f"| {len(nofire)} |",
           f"| S4 runs · of which drove the path | {_n_exec} · {_n_drove} |",
-          f"| **target reports** | **{_n_rep}** |",
+          f"| **target reports (pairs)** | **{_n_rep}** |",
+          f"| target-report pairs with a new signature | {len(_target_pair_novelty['new'])} |",
+          f"| target-report pairs with a repeated signature | {len(_target_pair_novelty['repeated'])} |",
            f"| pairs with an indeterminate verdict | {len(unjudged)} |",
           f"| pairs with a report told apart as background noise (taken out of target) | {_n_bgp} |",
           ""]
@@ -2012,7 +2077,13 @@ def write_result(rd):
                   + ", ".join(f"`{x}`" for x in _mg["merged_from"]),
                   f"Merge reason: {_mg.get('reason')}", ""]
         for r in _tgt_reports(f):
+            _signature = _O4.report_signature(r)
+            _pair_name = f"{f.get('cand_id')}×{f.get('kernel')}"
+            _prior_pairs = [pair for pair in _report_occurrences.get(_signature, [])
+                            if pair != _pair_name]
             L += [r["head"], f"  the target function it hit: {r.get('target_hit')}"]
+            if _prior_pairs:
+                L += ["  signature seen before in: " + ", ".join(_prior_pairs)]
         for row in (f.get("leak_reports") or []):
             t = row.get("trigger") or {}
             L += [f"kmemleak: {t.get('why')}  {t.get('counts')}"]
@@ -2222,6 +2293,7 @@ def write_result(rd):
     L += ["## In-scope reports the lab produced (the fixture window)", ""]
     if not _labrep:
         L.append("None.")
+        recheck_merge(rd / "recheck_bundles.jsonl", "s4_lab_fixture", [])
     else:
         L += [f"{len(_labrep)} signatures · {sum(e['n'] for e in _labrep.values())} reports. "
               "They fired **before** the harness sent its first request, so they are not that pair's target. "
@@ -2517,8 +2589,9 @@ def rejudge_round(src, out):
     for d in raw:
         hp = src / "2_gen/harness" / f"{d.get('cand_id')}.json"
         h = json.loads(hp.read_text()) if hp.is_file() else {}
+        hydrated = oracle4.hydrate_classified_reports(d, src / "4_fuzz/fuzz/dmesg")
         rec = oracle4.rejudge_result(
-            d, h, bg, scope, oracle4.kernel_prefixes(d.get("kernel")))
+            hydrated, h, bg, scope, oracle4.kernel_prefixes(d.get("kernel")))
         (out / "4_fuzz/fuzz" / f"{d['cand_id']}.{d['kernel']}.json").write_text(
             json.dumps(rec, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         judged.append(rec)

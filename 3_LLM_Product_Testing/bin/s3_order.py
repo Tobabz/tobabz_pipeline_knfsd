@@ -280,7 +280,8 @@ def judge(plan, trace_text, gcov, cid, strong_signal=False, run=None,
 
 def dotted(data, path):
     cur = data
-    for bit in str(path).split("."):
+    path = re.sub(r"\[(\d+)\]", r".\1", str(path))
+    for bit in path.split("."):
         if isinstance(cur, list) and bit.isdigit():
             cur = cur[int(bit)]
         elif isinstance(cur, dict) and bit in cur:
@@ -288,6 +289,19 @@ def dotted(data, path):
         else:
             raise KeyError(path)
     return cur
+
+
+_QUOTE_TRANS = str.maketrans({"‘": "'", "’": "'", "“": "'", "”": "'", '"': "'"})
+
+
+def normalized_fact_value(value):
+    if isinstance(value, str):
+        return " ".join(value.translate(_QUOTE_TRANS).split())
+    if isinstance(value, list):
+        return [normalized_fact_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: normalized_fact_value(item) for key, item in value.items()}
+    return value
 
 
 def validate_decision(answer, card, bundle, source_root):
@@ -313,7 +327,7 @@ def validate_decision(answer, card, bundle, source_root):
         try:
             actual = dotted(bundle, row.get("path"))
             claimed = json.loads(row.get("value_json"))
-            if actual != claimed:
+            if normalized_fact_value(actual) != normalized_fact_value(claimed):
                 errors.append(f"bundle fact differs at {row.get('path')}")
         except Exception:
             errors.append(f"bundle fact or value_json is invalid at {row.get('path')}")

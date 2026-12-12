@@ -103,19 +103,33 @@ def normalize(card):
     if actual and actual != loc.get("function"):
         before = loc.get("function")
         loc["function"] = actual
-        path = entry.get("call_path") or []
-        replaced = False
-        for i, name in enumerate(path):
-            if name == before:
-                path[i], replaced = actual, True
-        if path and not replaced and path[-1] != actual:
-            path.append(actual)
-        for i, gate in enumerate(card.get("path_gates") or []):
-            if gate.get("function") == before:
+        gates = card.get("path_gates") or []
+        for i, gate in enumerate(gates):
+            if (gate.get("function") == before
+                    and all(_containing_fn(gate.get("file"), gate.get(key)) == actual
+                            for key in ("line", "reject_line"))):
                 gate["function"] = actual
                 changes.append({"kind": "trigger_function_corrected", "from": before,
                                 "to": actual,
                                 "where": f"path_gates[{i}].function"})
+        keep_before = any(gate.get("function") == before for gate in gates)
+        path = entry.get("call_path") or []
+        replaced = False
+        if keep_before:
+            expanded = []
+            for i, name in enumerate(path):
+                expanded.append(name)
+                if name == before:
+                    replaced = True
+                    if i + 1 >= len(path) or path[i + 1] != actual:
+                        expanded.append(actual)
+            path[:] = expanded
+        else:
+            for i, name in enumerate(path):
+                if name == before:
+                    path[i], replaced = actual, True
+        if path and not replaced and path[-1] != actual:
+            path.append(actual)
         for side in ("path_a", "path_b"):
             cpath = ((card.get("concurrency") or {}).get(side) or [])
             for i, name in enumerate(cpath):

@@ -46,6 +46,14 @@ class MetaError(RuntimeError):
     pass
 
 
+class FinalApplyError(MetaError):
+    def __init__(self, reason, history, rejected_edits, applied_edits):
+        super().__init__(reason)
+        self.history = history
+        self.rejected_edits = rejected_edits
+        self.applied_edits = applied_edits
+
+
 class RetryableMetaError(MetaError):
     pass
 
@@ -188,9 +196,14 @@ def _hypothesis_index(conclusions):
 
 def _prompt(rd, conclusions, slots, focus, history):
     rd = pathlib.Path(rd)
+    prompt_rows = _jsonl(rd / "1_llm/triage_prompts/manifest.jsonl")
+    focus_scope_files = sorted({row.get("file") for row in prompt_rows if row.get("file")})
+    if not focus_scope_files:
+        raise MetaError("the S1 prompt-file allowlist is empty")
     paths = {
         "conclusions": str(rd / "meta/conclusions.jsonl"),
         "s0_blanks": str(rd / "meta/s0_blanks.jsonl"),
+        "focus_status": str(rd / "meta/focus_status.jsonl"),
         "lens_results": str(rd / "1_llm/hunt/<agent>/<bundle_id>.json"),
         "candidate_pool": str(rd / "1_llm/pool/candidates.jsonl"),
         "s3_give_up": str(rd / "3_test/gate/given_up.jsonl"),
@@ -204,8 +217,11 @@ def _prompt(rd, conclusions, slots, focus, history):
                 "one row per hypothesis: stable hypothesis_id, bundle and source, conclusion, "
                 "full lens reasons/evidence, candidate IDs, nonconfirming candidate outcomes, template provenance"),
             paths["s0_blanks"]: (
-                "one uncovered function x defect class: stable gap_id, file, function, line, "
-                "suspect_class, s0_position"),
+                "one still-uncovered function x defect class across this round series: stable "
+                "gap_id, file, function, line, suspect_class, s0_position"),
+            paths["focus_status"]: (
+                "one active focus fragment: each gap evidence ID, whether it is still blank, "
+                "and the first round that filled it"),
         },
         "optional_detail": {
             paths["lens_results"]: "raw per-lens findings and refutations",
@@ -241,6 +257,12 @@ def _prompt(rd, conclusions, slots, focus, history):
             "## Read-only round files and fields", "", "```json",
             json.dumps(guide, ensure_ascii=False, indent=2), "```", "",
         ]),
+        "focus_scope_allowlist": "\n".join([
+            "## Allowed source paths for focus scope", "",
+            "A focus edit's scope must be exactly one value from this list:", "",
+            "```json", json.dumps(focus_scope_files, ensure_ascii=False, indent=2),
+            "```", "",
+        ]),
         "template": "\n".join([
             "## Template used by this round (slots and focus fragments)", "", "```json",
             json.dumps({"slots": _parts_view(slots), "focus": focus},
@@ -261,36 +283,44 @@ def _prompt(rd, conclusions, slots, focus, history):
 def _commands(data):
     if set(data) != {"edits"} or not isinstance(data.get("edits"), list):
         raise MetaError("the response must be exactly one object with an edits array")
+    valid, rejected = [], []
     for i, edit in enumerate(data["edits"], 1):
         where = f"edits[{i}]"
-        if not isinstance(edit, dict) or set(edit) != EDIT_KEYS:
-            raise MetaError(f"{where}: fields differ from the edit-command schema")
-        if edit["op"] not in OPS:
-            raise MetaError(f"{where}: unknown op {edit['op']!r}")
-        if edit["slot"] not in SLOTS:
-            raise MetaError(f"{where}: unknown slot {edit['slot']!r}")
-        if not isinstance(edit["scope"], str) or not edit["scope"]:
-            raise MetaError(f"{where}: scope must be a nonempty string")
-        if edit["target_id"] is not None and not isinstance(edit["target_id"], str):
-            raise MetaError(f"{where}: target_id must be a string or null")
-        if not isinstance(edit["text"], str) or len(edit["text"]) > EDIT_TEXT_MAX:
-            raise MetaError(f"{where}: text exceeds {EDIT_TEXT_MAX} characters or is not a string")
-        if (not isinstance(edit["evidence_ids"], list) or not edit["evidence_ids"]
-                or not all(isinstance(x, str) and x for x in edit["evidence_ids"])):
-            raise MetaError(f"{where}: evidence_ids must be a nonempty string array")
-        classes = edit["suspect_class"]
-        if (not isinstance(classes, list) or not classes or len(set(classes)) != len(classes)
-                or not set(classes) <= CLASSES):
-            raise MetaError(f"{where}: suspect_class must use only {sorted(CLASSES)}")
-        if edit["op"] == "add" and edit["target_id"] is not None:
-            raise MetaError(f"{where}: add requires target_id=null")
-        if edit["op"] in ("revise", "retire") and not edit["target_id"]:
-            raise MetaError(f"{where}: {edit['op']} requires target_id")
-        if edit["op"] == "retire" and edit["text"]:
-            raise MetaError(f"{where}: retire requires empty text")
-        if edit["op"] != "retire" and not edit["text"].strip():
-            raise MetaError(f"{where}: add/revise text is empty")
-    return data["edits"]
+        try:
+            if not isinstance(edit, dict) or set(edit) != EDIT_KEYS:
+                raise MetaError(f"{where}: fields differ from the edit-command schema")
+            if edit["op"] not in OPS:
+                raise MetaError(f"{where}: unknown op {edit['op']!r}")
+            if edit["slot"] not in SLOTS:
+                raise MetaError(f"{where}: unknown slot {edit['slot']!r}")
+            if not isinstance(edit["scope"], str) or not edit["scope"]:
+                raise MetaError(f"{where}: scope must be a nonempty string")
+            if edit["target_id"] is not None and not isinstance(edit["target_id"], str):
+                raise MetaError(f"{where}: target_id must be a string or null")
+            if not isinstance(edit["text"], str) or len(edit["text"]) > EDIT_TEXT_MAX:
+                raise MetaError(
+                    f"{where}: text exceeds {EDIT_TEXT_MAX} characters or is not a string")
+            if (not isinstance(edit["evidence_ids"], list) or not edit["evidence_ids"]
+                    or not all(isinstance(x, str) and x for x in edit["evidence_ids"])):
+                raise MetaError(f"{where}: evidence_ids must be a nonempty string array")
+            classes = edit["suspect_class"]
+            if (not isinstance(classes, list) or not classes
+                    or len(set(classes)) != len(classes) or not set(classes) <= CLASSES):
+                raise MetaError(
+                    f"{where}: suspect_class must use only {sorted(CLASSES)}")
+            if edit["op"] == "add" and edit["target_id"] is not None:
+                raise MetaError(f"{where}: add requires target_id=null")
+            if edit["op"] in ("revise", "retire") and not edit["target_id"]:
+                raise MetaError(f"{where}: {edit['op']} requires target_id")
+            if edit["op"] == "retire" and edit["text"]:
+                raise MetaError(f"{where}: retire requires empty text")
+            if edit["op"] != "retire" and not edit["text"].strip():
+                raise MetaError(f"{where}: add/revise text is empty")
+        except MetaError as exc:
+            rejected.append({"index": i, "reason": str(exc), "edit": edit})
+        else:
+            valid.append((i, edit))
+    return valid, rejected
 
 
 def _active_parts(slots, name):
@@ -304,7 +334,8 @@ def _active_parts(slots, name):
     return copy.deepcopy(parts)
 
 
-def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
+def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files,
+           rejected_edits=None):
     baseline = _baseline_projection_hash()
     if baseline != LOCKED_SKELETON_BASELINE:
         raise MetaError(f"locked skeleton baseline changed: {baseline} != "
@@ -315,6 +346,7 @@ def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
     next_version = f"v{current + 1}"
     conclusion_ids = {row.get("hypothesis_id") for row in conclusions}
     gap_ids = {row.get("gap_id") for row in gaps}
+    gaps_by_id = {row.get("gap_id"): row for row in gaps}
     if None in conclusion_ids or None in gap_ids:
         raise MetaError("the two evidence tables contain a row without its stable ID")
     evidence_ids = conclusion_ids | gap_ids
@@ -338,74 +370,117 @@ def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
             raise MetaError(f"target {target!r} is not one active ID in slot {slot}")
         return hits[0]
 
-    for i, edit in enumerate(edits, 1):
-        where = f"edits[{i}]"
-        unknown = sorted(set(edit["evidence_ids"]) - evidence_ids)
-        if unknown:
-            raise MetaError(f"{where}: evidence IDs do not exist in this round: {unknown}")
-        slot, op = edit["slot"], edit["op"]
-        if slot == "focus":
-            if edit["scope"] not in prompt_files:
-                raise MetaError(f"{where}: focus file was not in this round's S1 prompts: "
-                                f"{edit['scope']!r}")
-        elif edit["scope"] != "global":
-            raise MetaError(f"{where}: {slot} scope must be 'global'")
-        if slot == "pitfalls":
-            cited = set(edit["evidence_ids"]) & set(refuted)
-            same_kind = max((sum(cls in refuted[eid] for eid in cited)
-                             for cls in edit["suspect_class"]), default=0)
-            if same_kind < 3:
-                raise MetaError(f"{where}: pitfalls needs 3 same-kind distinct lens_refuted IDs, "
-                                f"got {same_kind}")
-
-        created_id = None
-        if op == "add":
-            created_id = f"{slot}.{next_version}.a{i:03d}"
-            row = {"id": created_id, "text": edit["text"],
-                   "evidence_ids": list(edit["evidence_ids"]),
-                   "suspect_class": list(edit["suspect_class"]),
-                   "created_in": next_version}
-            if slot == "focus":
-                fragments.append({**row, "file": edit["scope"]})
-            else:
-                parts[slot].append({**row, "active": True})
+    rejected = list(rejected_edits or [])
+    applied_edits = []
+    for item in rejected:
+        raw = item.get("edit")
+        row = {"round": number, "version": next_version, "index": item["index"],
+               "status": "rejected", "reason": item["reason"]}
+        if isinstance(raw, dict):
+            row.update(raw)
         else:
-            row = active_target(slot, edit["target_id"])
-            if slot == "focus" and row.get("file") != edit["scope"]:
-                raise MetaError(f"{where}: focus scope does not match the target fragment's file")
-            if op == "revise":
-                row.update({"text": edit["text"],
-                            "evidence_ids": list(edit["evidence_ids"]),
-                            "suspect_class": list(edit["suspect_class"]),
-                            "revised_in": next_version})
-            elif slot == "focus":
-                fragments.remove(row)
-                row.update({"active": False, "retired_in": next_version,
-                            "retire_evidence_ids": list(edit["evidence_ids"])})
-                retired_focus.append(row)
+            row["command"] = raw
+        history.append(row)
+
+    for i, edit in edits:
+        where = f"edits[{i}]"
+        try:
+            unknown = sorted(set(edit["evidence_ids"]) - evidence_ids)
+            if unknown:
+                raise MetaError(
+                    f"{where}: evidence IDs do not exist in this round: {unknown}")
+            slot, op = edit["slot"], edit["op"]
+            if slot == "focus":
+                if edit["scope"] not in prompt_files:
+                    raise MetaError(
+                        f"{where}: focus file was not in this round's S1 prompts: "
+                        f"{edit['scope']!r}")
+                if op in ("add", "revise"):
+                    for eid in edit["evidence_ids"]:
+                        gap = gaps_by_id.get(eid)
+                        if gap and gap.get("suspect_class") not in edit["suspect_class"]:
+                            raise MetaError(
+                                f"{where}: gap {eid} suspect_class "
+                                f"{gap.get('suspect_class')!r} is not in the focus edit "
+                                f"classes {edit['suspect_class']}")
+                        if gap and gap.get("file") != edit["scope"]:
+                            raise MetaError(
+                                f"{where}: gap {eid} file {gap.get('file')!r} differs from "
+                                f"the focus scope {edit['scope']!r}")
+            elif edit["scope"] != "global":
+                raise MetaError(f"{where}: {slot} scope must be 'global'")
+            if slot == "pitfalls":
+                cited = set(edit["evidence_ids"]) & set(refuted)
+                same_kind = max((sum(cls in refuted[eid] for eid in cited)
+                                 for cls in edit["suspect_class"]), default=0)
+                if same_kind < 3:
+                    raise MetaError(
+                        f"{where}: pitfalls needs 3 same-kind distinct lens_refuted IDs, "
+                        f"got {same_kind}")
+
+            created_id = None
+            if op == "add":
+                created_id = f"{slot}.{next_version}.a{i:03d}"
+                row = {"id": created_id, "text": edit["text"],
+                       "evidence_ids": list(edit["evidence_ids"]),
+                       "suspect_class": list(edit["suspect_class"]),
+                       "created_in": next_version}
+                if slot == "focus":
+                    fragments.append({**row, "file": edit["scope"]})
+                else:
+                    parts[slot].append({**row, "active": True})
             else:
-                row.update({"active": False, "retired_in": next_version,
-                            "retire_evidence_ids": list(edit["evidence_ids"])})
+                row = active_target(slot, edit["target_id"])
+                if slot == "focus" and row.get("file") != edit["scope"]:
+                    raise MetaError(
+                        f"{where}: focus scope does not match the target fragment's file")
+                if op == "revise":
+                    row.update({"text": edit["text"],
+                                "evidence_ids": list(edit["evidence_ids"]),
+                                "suspect_class": list(edit["suspect_class"]),
+                                "revised_in": next_version})
+                elif slot == "focus":
+                    fragments.remove(row)
+                    row.update({"active": False, "retired_in": next_version,
+                                "retire_evidence_ids": list(edit["evidence_ids"])})
+                    retired_focus.append(row)
+                else:
+                    row.update({"active": False, "retired_in": next_version,
+                                "retire_evidence_ids": list(edit["evidence_ids"])})
+        except MetaError as exc:
+            reason = str(exc)
+            rejected.append({"index": i, "reason": reason, "edit": edit})
+            history.append({"round": number, "version": next_version, "index": i,
+                            "status": "rejected", "reason": reason, **edit})
+            continue
+        applied_edits.append(edit)
         history.append({"round": number, "version": next_version, "index": i,
                         "status": "applied", "created_id": created_id, **edit})
+
+    history.sort(key=lambda row: row["index"])
+    rejected.sort(key=lambda row: row["index"])
 
     for name in ("relations", "example", "pitfalls"):
         active = [row for row in parts[name] if row.get("active", True)]
         text = "\n\n".join(row.get("text", "").strip() for row in active
                             if row.get("text", "").strip())
         if len(text) > GLOBAL_SLOT_MAX:
-            raise MetaError(f"{name}: active slot length {len(text)} exceeds {GLOBAL_SLOT_MAX}")
+            raise FinalApplyError(f"{name}: active slot length {len(text)} exceeds {GLOBAL_SLOT_MAX}", history, rejected, applied_edits)
         new_slots[name].update({"id": f"{name}.{next_version}", "text": text,
                                 "parts": parts[name]})
     for row in fragments:
         if len(str(row.get("text") or "")) > FOCUS_FRAGMENT_MAX:
-            raise MetaError(f"focus fragment {row.get('id')} exceeds {FOCUS_FRAGMENT_MAX}")
+            raise FinalApplyError(f"focus fragment {row.get('id')} exceeds {FOCUS_FRAGMENT_MAX}", history, rejected, applied_edits)
     total_focus = sum(len(str(row.get("text") or "")) for row in fragments)
     if total_focus > FOCUS_TOTAL_MAX:
-        raise MetaError(f"active focus length {total_focus} exceeds {FOCUS_TOTAL_MAX}")
-    gap_focus = sum(bool(set(row.get("evidence_ids") or []) & gap_ids) for row in fragments)
+        raise FinalApplyError(f"active focus length {total_focus} exceeds {FOCUS_TOTAL_MAX}", history, rejected, applied_edits)
+    gap_focus = sum(any(
+        (gap := gaps_by_id.get(eid))
+        and gap.get("file") == row.get("file")
+        and gap.get("suspect_class") in (row.get("suspect_class") or [])
+        for eid in row.get("evidence_ids") or []) for row in fragments)
     if gap_focus < FOCUS_GAP_MIN:
-        raise MetaError(f"active S0-gap-backed focus fragments {gap_focus} < K={FOCUS_GAP_MIN}")
+        raise FinalApplyError(f"active S0-gap-backed focus fragments {gap_focus} < K={FOCUS_GAP_MIN}", history, rejected, applied_edits)
 
     new_slots["template_version"] = next_version
     new_focus.update({"template_version": next_version, "id": f"focus.{next_version}",
@@ -424,7 +499,8 @@ def _apply(rd, number, slots, focus, edits, conclusions, gaps, prompt_files):
             raise MetaError(
                 "the assembled skeleton differs from the locked repository skeleton "
                 f"(baseline {LOCKED_SKELETON_BASELINE}; approved stage-2 contract bytes included)")
-    return new_slots, new_focus, history, manifest, gap_focus
+    return (new_slots, new_focus, history, manifest, gap_focus,
+            applied_edits, rejected)
 
 
 def _stamp(commands_dir, status, from_version, to_version, template_hash, edits, reasons):
@@ -438,7 +514,7 @@ def _stamp(commands_dir, status, from_version, to_version, template_hash, edits,
 
 def _finish(rd, slots, focus, prior_history, status, reasons, edits=(),
             new_slots=None, new_focus=None, applied_history=(), manifest=None,
-            gap_focus=0, called=False):
+            gap_focus=0, called=False, rejected_edits=()):
     meta, next_dir = rd / "meta", rd / "meta/next"
     use_slots, use_focus = (new_slots, new_focus) if status == "applied" else (slots, focus)
     history = list(prior_history) + list(applied_history if status == "applied" else [])
@@ -460,7 +536,10 @@ def _finish(rd, slots, focus, prior_history, status, reasons, edits=(),
         "skeleton_hash": skeleton_hash,
         "turn_started": called,
         "locked_skeleton_baseline": LOCKED_SKELETON_BASELINE,
-        "edits": len(edits), "active_gap_focus_fragments": gap_focus,
+        "edits": len(edits), "rejected_edits": [
+            {"index": row["index"], "reason": row["reason"]}
+            for row in rejected_edits],
+        "active_gap_focus_fragments": gap_focus,
         "limits": {"edit_text": EDIT_TEXT_MAX, "global_slot": GLOBAL_SLOT_MAX,
                    "focus_fragment": FOCUS_FRAGMENT_MAX, "focus_total": FOCUS_TOTAL_MAX,
                    "focus_gap_min": FOCUS_GAP_MIN},
@@ -482,13 +561,18 @@ def _finish(rd, slots, focus, prior_history, status, reasons, edits=(),
     return result
 
 
-def _validation_failed(rd, slots, prior_history, reason, edits=()):
+def _validation_failed(rd, slots, prior_history, reason, edits=(),
+                       rejected_edits=(), edit_history=()):
     meta, next_dir = pathlib.Path(rd) / "meta", pathlib.Path(rd) / "meta/next"
     for name in ("slots.json", "focus.json"):
         (next_dir / name).unlink(missing_ok=True)
+    edit_history = [
+        {**row, "status": "not_applied"} if row.get("status") == "applied" else row
+        for row in edit_history
+    ]
     _atomic(meta / "history.jsonl", "".join(
         json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
-        for row in prior_history))
+        for row in list(prior_history) + edit_history))
     version = slots["template_version"]
     manifest = _json(pathlib.Path(rd) / "template/manifest.json")
     check = {
@@ -498,6 +582,8 @@ def _validation_failed(rd, slots, prior_history, reason, edits=()):
         "skeleton_hash": manifest.get("skeleton_hash"),
         "locked_skeleton_baseline": LOCKED_SKELETON_BASELINE,
         "called": True, "turn_started": True, "edits": len(edits),
+        "rejected_edits": [{"index": row["index"], "reason": row["reason"]}
+                           for row in rejected_edits],
     }
     _atomic(meta / "check.json", _canonical(check))
     _stamp(meta / "commands", "validation_failed", version, None,
@@ -643,20 +729,26 @@ def run(round_dir):
     raw = None
     try:
         raw = _json(commands_dir / "meta.json")
-        edits = _commands(raw)
-        for edit in edits:
+        edits, rejected = _commands(raw)
+        for _index, edit in edits:
             if edit["slot"] == "focus":
                 edit["scope"] = prompt_file_by_name.get(edit["scope"], edit["scope"])
-        new_slots, new_focus, applied, manifest, gap_focus = _apply(
-            rd, number, slots, focus, edits, conclusions, gaps, prompt_files)
+        (new_slots, new_focus, applied, manifest, gap_focus,
+         applied_edits, rejected) = _apply(
+            rd, number, slots, focus, edits, conclusions, gaps, prompt_files,
+            rejected_edits=rejected)
+    except FinalApplyError as e:
+        return _validation_failed(
+            rd, slots, prior_history, str(e), edits=e.applied_edits,
+            rejected_edits=e.rejected_edits, edit_history=e.history)
     except (KeyError, MetaError, OSError, ValueError) as e:
-        edits = raw.get("edits", []) if isinstance(raw, dict) else []
-        edits = edits if isinstance(edits, list) else []
-        return _validation_failed(rd, slots, prior_history, str(e), edits=edits)
-    return _finish(rd, slots, focus, prior_history, "applied", [], edits=edits,
+        raw_edits = raw.get("edits", []) if isinstance(raw, dict) else []
+        raw_edits = raw_edits if isinstance(raw_edits, list) else []
+        return _validation_failed(rd, slots, prior_history, str(e), edits=raw_edits)
+    return _finish(rd, slots, focus, prior_history, "applied", [], edits=applied_edits,
                    new_slots=new_slots, new_focus=new_focus,
                    applied_history=applied, manifest=manifest,
-                   gap_focus=gap_focus, called=True)
+                   gap_focus=gap_focus, called=True, rejected_edits=rejected)
 
 
 def main(argv=None):

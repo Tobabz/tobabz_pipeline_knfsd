@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import sys
+import subprocess
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1197,6 +1198,56 @@ def pick_oracle(rec, g):
              "control": _ctl_norm(((g or {}).get("oracle") or {}).get("control"))}]
 
 
+
+_ORACLE_HEAD = re.compile(
+    r"(?:BUG:\s*)?(KASAN|KCSAN|KMSAN|UBSAN):[^\n;]*?\bin\s+([A-Za-z_][A-Za-z0-9_]*)")
+_SYMBOL_CACHE = {}
+
+
+def _kernel_symbols(kind):
+    kind = str(kind or "").lower()
+    if kind not in _SYMBOL_CACHE:
+        build = PREP / "work/build" / kind
+        path = build / "System.map"
+        names = set()
+        if path.is_file():
+            for line in path.read_text(errors="replace").splitlines():
+                fields = line.split()
+                if len(fields) >= 3:
+                    names.add(fields[2])
+        modules = [build / rel for rel in (
+            "fs/nfsd/nfsd.ko", "fs/lockd/lockd.ko", "net/sunrpc/sunrpc.ko")]
+        for module in modules:
+            if not module.is_file():
+                continue
+            proc = subprocess.run(
+                ["nm", "--defined-only", str(module)], text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+            for line in proc.stdout.splitlines():
+                fields = line.split()
+                if len(fields) >= 3:
+                    names.add(fields[-1])
+        _SYMBOL_CACHE[kind] = names
+    return _SYMBOL_CACHE[kind]
+
+
+def validate_oracle_target_symbols(oracles, symbols=None, source_functions=None):
+    if symbols is None:
+        symbols = {kind: _kernel_symbols(kind) for kind in ("kasan", "kcsan", "kmsan")}
+    kernel_functions = set().union(*(set(names or ()) for names in symbols.values()))
+    if source_functions is None:
+        source_functions = set(load_surface()[0])
+    known = kernel_functions | set(source_functions or ())
+    for oracle in oracles or []:
+        match = str(oracle.get("match") or "")
+        for kind, function in _ORACLE_HEAD.findall(match):
+            if not known:
+                raise S.Bad(f"the {kind} lab kernel symbol list is unavailable")
+            if function not in known:
+                raise S.Bad(
+                    f"oracle report target {function!r} is not a complete symbol in the "
+                    f"{kind} lab kernel; write the full C function name")
+
 FORE_CHAN = {"ca_headerpadsize": 0, "ca_maxrequestsize": 65536,
              "ca_maxresponsesize": 65536, "ca_maxresponsesize_cached": 0,
              "ca_maxoperations": 8, "ca_maxrequests": 8, "ca_rdma_ird": []}
@@ -1956,6 +2007,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                         "file": trigger_point.get("file") or byfn.get(trigger_fn),
                         "why": "immutable S1 trigger_point"})
 
+    oracle = pick_oracle(rec, g)
+    validate_oracle_target_symbols(oracle)
     harness = {
         "cand_id": rec["cand_id"],
         "class": h.get("class"),
@@ -1983,7 +2036,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
             for fn in path for row in (rows or []) if row.get("fn") == fn},
         "gate": (rec.get("fact") or {}).get("gate"),
         "reach_targets": targets,
-        "oracle": pick_oracle(rec, g),
+        "oracle": oracle,
         "needs": {"export": LAB["export"], "file": LAB["file"], "fh": g["fh"],
                   "auth": LAB["auth"]},
         "identity": g.get("identity") or [],

@@ -127,6 +127,13 @@ times, and that did not fix it.
 """
 
 
+def is_record_path_wrong(row):
+    if row.get("kind") == "record_path_wrong":
+        return True
+    attempts = row.get("attempts") or []
+    return bool(attempts and attempts[-1].get("gate") == "record_path_wrong")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -143,7 +150,7 @@ def main(argv):
     pool = rd / "1_llm/pool"
 
     want = sorted({g["cand_id"] for g in jl(rd / "3_test/gate/given_up.jsonl")
-                   if g.get("kind") == "record_path_wrong"})
+                   if is_record_path_wrong(g)})
     todo = [c for c in want if not (done / c).exists()]
     print(f"record_path_wrong {len(want)} · not sent back yet {len(todo)}")
     if not todo:

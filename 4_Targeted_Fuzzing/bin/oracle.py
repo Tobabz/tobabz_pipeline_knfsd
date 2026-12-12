@@ -576,6 +576,86 @@ def result_target_fns(harness, prefixes=()):
     return out
 
 
+def fixture_lab_reports(reports, defect_classes=DEFECT_CLASSES, scope=None):
+    scope = scope if scope is not None else in_scope_fns()
+    out, seen = [], set()
+    for report in reports:
+        if report.get("zone") != "fixture":
+            continue
+        if report.get("kind") not in ("target", "in_scope"):
+            continue
+        if defect_classes and report.get("report_class") not in defect_classes:
+            continue
+        heads = [fn for fn in head_functions(report) if fn in scope]
+        if not heads:
+            continue
+        key = (report.get("execution"), report_signature(report), report.get("kind"))
+        if key in seen:
+            continue
+        seen.add(key)
+        row = copy.deepcopy(report)
+        row.update({"source": "fixture_zone", "scope_fns": heads[:6]})
+        out.append(row)
+    return out
+
+
+def report_occurrences(results):
+    out = collections.defaultdict(set)
+    for result in results:
+        pair = f"{result.get('cand_id')}×{result.get('kernel')}"
+        for key in REPORT_KEYS:
+            for report in result.get(key) or []:
+                out[report_signature(report)].add(pair)
+    return {signature: sorted(pairs) for signature, pairs in out.items()}
+
+
+def target_pair_novelty(results, occurrences=None):
+    occurrences = occurrences if occurrences is not None else report_occurrences(results)
+    out = {"new": [], "repeated": []}
+    for result in results:
+        reports = result.get("target_reports") or []
+        if not reports:
+            continue
+        pair = f"{result.get('cand_id')}×{result.get('kernel')}"
+        repeated = any(any(other != pair for other in occurrences.get(
+            report_signature(report), [])) for report in reports)
+        out["repeated" if repeated else "new"].append(pair)
+    return out
+
+
+def hydrate_classified_reports(result, dmesg_dir):
+    d = copy.deepcopy(result)
+    root = pathlib.Path(dmesg_dir)
+    cid, kernel = d.get("cand_id"), d.get("kernel")
+    seen = set()
+    for key in REPORT_KEYS:
+        for report in d.get(key) or []:
+            seen.add((key, report.get("head"), report.get("text"),
+                      str(report.get("execution"))))
+    for path in sorted(root.glob(f"{cid}.{kernel}.*.class.json")):
+        try:
+            classified = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        parts = path.name.split(".")
+        execution = parts[2] if len(parts) > 2 else ""
+        execution = int(execution) if execution.isdigit() else execution
+        for report in classified.get("reports") or []:
+            kind = report.get("kind")
+            key = f"{kind}_reports"
+            if key not in REPORT_KEYS or report.get("zone") == "fixture":
+                continue
+            ident = (key, report.get("head"), report.get("text"), str(execution))
+            if ident in seen:
+                continue
+            seen.add(ident)
+            row = copy.deepcopy(report)
+            row.setdefault("execution", execution)
+            row.setdefault("oracle_kind", "sanitizer")
+            d.setdefault(key, []).append(row)
+    return d
+
+
 def rejudge_result(result, harness, background_heads, scope=None, prefixes=(),
                    known_benign=None):
     d = copy.deepcopy(result)

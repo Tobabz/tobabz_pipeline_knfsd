@@ -40,8 +40,9 @@ Use `revise` on one identified part or fragment, not as a way to replace the who
 - `relations`: additional relationships worth following across functions or objects.
 - `example`: a small correction or addition to the output example.
 - `focus`: one file-specific place to inspect more closely. The next active template must
-  contain at least **3** focus fragments backed by S0-gap IDs. The v0 template has zero, so
-  the first successful edit set must add at least three.
+  contain at least **3** focus fragments backed by S0-gap IDs. The v0 template has zero,
+  so the first successful edit set must add at least three. A focus may cite an S0 gap only
+  when the gap's file matches its scope and the gap's defect class is in `suspect_class`.
 - `pitfalls`: a warning about a recurring false positive, never a prohibition. Phrase it in
   this form: “When the code has this shape, cite line-level evidence beyond the refutation
   reason before proposing it.” Every pitfalls edit must cite at least **3 distinct**

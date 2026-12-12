@@ -419,6 +419,10 @@ def main(argv):
     reg = [{"cand_id": r["cand_id"], "why": r["why"], "from": "diag",
             "category": r["category"], "action": ACT[r["category"]]}
            for r in recs if r["category"] in ACT]
+    for row in reg:
+        if row["action"] == "more_budget":
+            row["kcsan_repeat_seconds"] = int(
+                os.environ.get("CANDIDATE_LIMIT_S") or 900)
     (od / "regenerate.jsonl").write_text(
         "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in reg
                 if x["action"] == "regenerate"), encoding="utf-8")

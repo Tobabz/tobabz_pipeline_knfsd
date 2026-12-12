@@ -532,14 +532,55 @@ def _overlaps(rng, row):
             and not (rline[1] < line[0] or rline[0] > line[1]))
 
 
-def _s0_blanks(round_state, bundles, surface, prompt_manifest, classes):
+def _round_agents(rd, state):
+    agents = tuple(state.get("agents") or [
+        name for name in AGENTS if (pathlib.Path(rd) / "1_llm/hunt" / name).is_dir()])
+    unknown = sorted(set(agents) - set(AGENTS))
+    if not agents or unknown or len(set(agents)) != len(agents):
+        raise TableError(f"invalid round agents: {agents} (unknown: {unknown})")
+    return agents
+
+
+def series_rounds(round_dir, state=None, agents=None):
+    rd = pathlib.Path(round_dir).resolve()
+    state = state or _json(rd / "round.json")
+    agents = tuple(agents or _round_agents(rd, state))
+    current = int(state.get("round") or 0)
+    out = []
+    for candidate in sorted(rd.parent.glob("round-*"),
+                            key=lambda path: int(path.name.split("-")[-1])
+                            if path.name.split("-")[-1].isdigit() else 10 ** 9):
+        suffix = candidate.name.split("-")[-1]
+        if not suffix.isdigit() or int(suffix) > current:
+            continue
+        path = candidate / "round.json"
+        if not path.is_file():
+            continue
+        other = _json(path)
+        if other.get("state") != "done" or other.get("select") != state.get("select"):
+            continue
+        try:
+            other_agents = _round_agents(candidate, other)
+        except TableError:
+            continue
+        if set(other_agents) == set(agents):
+            out.append(candidate.resolve())
+    if rd not in out and state.get("state") == "done":
+        raise TableError(f"{rd}: the current round was not found in its own series")
+    return out
+
+
+def _selected_surface(surface, prompt_manifest):
     selected = set()
     for i, prompt in enumerate(prompt_manifest, 1):
         _fields(prompt, ("prompt", "file"), f"triage_prompts/manifest.jsonl row {i}")
         selected.add(prompt["file"])
     if not selected:
         raise TableError("triage_prompts/manifest.jsonl contains no selected files")
-    selected_rows = [r for r in surface if r["file"] in selected]
+    return [row for row in surface if row["file"] in selected], sorted(selected)
+
+
+def _coverage_keys(bundles, selected_rows):
     cited = set()
     for bundle in bundles:
         bundle_classes = bundle.get("suspect_class") or []
@@ -549,6 +590,51 @@ def _s0_blanks(round_state, bundles, surface, prompt_manifest, classes):
         for row in selected_rows:
             if any(_overlaps(rng, row) for rng in (bundle.get("ranges") or [])):
                 cited.update((row["file"], row["fn"], cls) for cls in bundle_classes)
+    return cited
+
+
+def _focus_status(rd, surface, prompt_manifest, classes, series):
+    selected_rows, _ = _selected_surface(surface, prompt_manifest)
+    catalogue = {}
+    for row in selected_rows:
+        for cls in classes:
+            gap_id = _stable_id("gap", {"file": row["file"], "function": row["fn"],
+                                         "suspect_class": cls})
+            catalogue[gap_id] = (row["file"], row["fn"], cls)
+    filled = {}
+    for round_path in series:
+        bundles = _jsonl(round_path / "1_llm/bundles/bundles.jsonl")
+        for key in _coverage_keys(bundles, selected_rows):
+            filled.setdefault(key, int(_json(round_path / "round.json")["round"]))
+    focus_path = pathlib.Path(rd) / "template/focus.json"
+    focus = _json(focus_path) if focus_path.is_file() else {"fragments": []}
+    out = []
+    for fragment in focus.get("fragments") or []:
+        gaps = []
+        for gap_id in fragment.get("evidence_ids") or []:
+            key = catalogue.get(gap_id)
+            if key is None:
+                if str(gap_id).startswith("gap-"):
+                    gaps.append({"gap_id": gap_id, "still_blank": None,
+                                 "filled_round": None, "status": "not_in_selected_surface"})
+                continue
+            filled_round = filled.get(key)
+            gaps.append({"gap_id": gap_id, "still_blank": filled_round is None,
+                         "filled_round": filled_round})
+        out.append({
+            "fragment_id": fragment.get("id"),
+            "file": fragment.get("file"),
+            "suspect_class": fragment.get("suspect_class") or [],
+            "gap_count": len(gaps),
+            "blank_gaps": sum(row.get("still_blank") is True for row in gaps),
+            "gaps": gaps,
+        })
+    return out
+
+
+def _s0_blanks(round_state, bundles, surface, prompt_manifest, classes):
+    selected_rows, selected = _selected_surface(surface, prompt_manifest)
+    cited = _coverage_keys(bundles, selected_rows)
     out = []
     seen_ids = set()
     for row in sorted(selected_rows, key=lambda r: (r["file"], r["line"], r["fn"])):
@@ -593,23 +679,29 @@ def build(round_dir, surface_path=None):
     for i, row in enumerate(surface):
         _fields(row, ("file", "fn", "line", "gate", "bypass", "e3"),
                 f"surface.jsonl row {i + 1}")
-    agents = tuple(state.get("agents") or [
-        a for a in AGENTS if (rd / "1_llm/hunt" / a).is_dir()])
-    unknown_agents = sorted(set(agents) - set(AGENTS))
-    if not agents or unknown_agents or len(set(agents)) != len(agents):
-        raise TableError(f"invalid round agents: {agents} (unknown: {unknown_agents})")
+    agents = _round_agents(rd, state)
+    series = series_rounds(rd, state, agents)
+    series_bundles = []
+    for round_path in series:
+        series_bundles.extend(_jsonl(round_path / "1_llm/bundles/bundles.jsonl"))
     conclusions = _conclusions(rd, state, bundles, prompt_manifest, triage_run, agents)
-    blanks, selected = _s0_blanks(state, bundles, surface, prompt_manifest, agents)
-    ctext, btext = _dump_rows(conclusions), _dump_rows(blanks)
+    blanks, selected = _s0_blanks(
+        state, series_bundles, surface, prompt_manifest, agents)
+    focus_status = _focus_status(rd, surface, prompt_manifest, agents, series)
+    ctext, btext, ftext = (
+        _dump_rows(conclusions), _dump_rows(blanks), _dump_rows(focus_status))
     manifest = {
         "format_version": 2,
         "round": state["round"],
         "select": state["select"],
         "agents": list(agents),
+        "series_rounds": [path.name for path in series],
         "selected_s0_files": selected,
-        "counts": {"hypotheses": len(conclusions), "s0_blanks": len(blanks)},
+        "counts": {"hypotheses": len(conclusions), "s0_blanks": len(blanks),
+                   "focus_fragments": len(focus_status)},
         "hashes": {"conclusions.jsonl": _file_hash(ctext),
-                   "s0_blanks.jsonl": _file_hash(btext)},
+                   "s0_blanks.jsonl": _file_hash(btext),
+                   "focus_status.jsonl": _file_hash(ftext)},
         "sources": {
             "hypotheses": "1_llm/bundles/bundles.jsonl",
             "template_usage": "1_llm/triage/run.json",
@@ -620,11 +712,14 @@ def build(round_dir, surface_path=None):
             "diagnosis": "diag/<candidate>.json",
             "s0_selection": "1_llm/triage_prompts/manifest.jsonl",
             "s0": "0_Pipeline_Preparation/surface.jsonl",
+            "focus": "template/focus.json",
+            "series_rounds": "sibling completed rounds with the same select and agents",
         },
     }
     out = rd / "meta"
     _atomic(out / "conclusions.jsonl", ctext)
     _atomic(out / "s0_blanks.jsonl", btext)
+    _atomic(out / "focus_status.jsonl", ftext)
     _atomic(out / "manifest.json", json.dumps(manifest, ensure_ascii=False,
                                                indent=2, sort_keys=True) + "\n")
     return manifest

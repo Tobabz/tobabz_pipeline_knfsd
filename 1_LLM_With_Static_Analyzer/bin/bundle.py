@@ -40,12 +40,16 @@ import triage_template
 
 HERE = pathlib.Path(__file__).resolve().parent
 S1 = HERE.parent
-PREP = S1.parent / "0_Pipeline_Preparation"
+ROOT = S1.parent
+PREP = ROOT / "0_Pipeline_Preparation"
+sys.path.insert(0, str(ROOT / "bin"))
+import round_meta
 SRC = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
 sys.path.insert(0, str(PREP / "bin"))
 import scopelib
 
 SPLIT_LINES = 2500
+REFUTED_CLAIMS_LIMIT = 6000
 
 
 def outputs(d):
@@ -582,6 +586,95 @@ def cmd_stale(idx, args):
           file=sys.stderr)
 
 
+def _function_at(idx, rel, line):
+    for row in idx.by_file.get(rel, []):
+        bounds = row.get("line") or []
+        if len(bounds) == 2 and bounds[0] <= line <= bounds[1]:
+            return row.get("fn"), bounds
+    return None, None
+
+
+def _short_text(value, limit=200):
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _lens_reason(value, classes, limit=200):
+    text = str(value or "")
+    marks = list(re.finditer(r"(?:^|;\s*)(memory|lifetime|concurrency):\s*", text))
+    by_lens = {}
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        by_lens[mark.group(1)] = text[mark.end():end].strip(" ;")
+    chosen = [f"{name}: {by_lens[name]}" for name in classes if by_lens.get(name)]
+    return _short_text("; ".join(chosen) if chosen else text, limit)
+
+
+def _refuted_claim_rows(idx, round_dir, rel, lo, hi, agents):
+    rd = pathlib.Path(round_dir).resolve()
+    if not (rd / "round.json").is_file():
+        return []
+    state = json.loads((rd / "round.json").read_text())
+    rows = []
+    for previous in reversed(round_meta.series_rounds(rd, state, agents)):
+        conclusions = previous / "meta/conclusions.jsonl"
+        bundles_path = previous / "1_llm/bundles/bundles.jsonl"
+        if not conclusions.is_file() or not bundles_path.is_file():
+            continue
+        bundles = {row["bundle_id"]: row for row in
+                   (json.loads(line) for line in bundles_path.read_text().splitlines()
+                    if line.strip())}
+        number = json.loads((previous / "round.json").read_text()).get("round")
+        for conclusion in (json.loads(line) for line in conclusions.read_text().splitlines()
+                           if line.strip()):
+            if (conclusion.get("conclusion") != "lens_refuted"
+                    or conclusion.get("source_file") != rel):
+                continue
+            bundle = bundles.get(conclusion.get("bundle_id")) or {}
+            anchor = bundle.get("anchor") or {}
+            function, bounds = _function_at(idx, rel, int(anchor.get("line") or 0))
+            if not function or not bounds or bounds[1] < lo or bounds[0] > hi:
+                continue
+            classes = [name for name in conclusion.get("suspect_class") or []
+                       if name in round_meta.CLASSES]
+            rows.append({
+                "hypothesis_id": conclusion.get("hypothesis_id"),
+                "round": number,
+                "function": function,
+                "lenses": classes,
+                "hypothesis": _short_text(conclusion.get("hypothesis")),
+                "refuted_reason": _lens_reason(conclusion.get("reason"), classes),
+            })
+    return rows
+
+
+def _refuted_claims_section(rows, limit=REFUTED_CLAIMS_LIMIT):
+    if not rows:
+        return "", 0, 0
+    heading = (
+        "\n\n## Previously refuted claims for this file and function range\n\n"
+        "To repeat a claim in this list, give new code evidence (path, line, and "
+        "condition) not addressed by the refutation, and identify the ID and explain "
+        "what is different.\n\n```jsonl\n"
+    )
+
+    def render(chosen):
+        omitted = len(rows) - len(chosen)
+        body = "\n".join(json.dumps(row, ensure_ascii=False, sort_keys=True)
+                           for row in chosen)
+        tail = "\n```\n"
+        if omitted:
+            tail += f"{omitted} older refuted claim(s) omitted by the 6000-character cap.\n"
+        return heading + body + tail
+
+    chosen = list(rows)
+    while chosen and len(render(chosen)) > limit:
+        chosen.pop()
+    text = render(chosen)
+    if len(text) > limit:
+        return "", 0, len(rows)
+    return text, len(chosen), len(rows) - len(chosen)
+
+
 def cmd_triage_prompts(idx, args):
     _rk_rows = recheck_rows(args)
     out = pathlib.Path(args.out)
@@ -590,6 +683,9 @@ def cmd_triage_prompts(idx, args):
         args.template_dir or os.environ.get("S1_TEMPLATE_DIR") or out.parent / "template"
     )
     tm = triage_template.prepare(template_dir)
+    round_dir = out.parents[1] if out.parent.name == "1_llm" else None
+    active_agents = tuple(x for x in os.environ.get(
+        "AGENTS", "memory lifetime concurrency").split() if x)
     n = 0
     man = []
     sel = _sel(idx, args)
@@ -619,10 +715,19 @@ def cmd_triage_prompts(idx, args):
                     + recheck_facts(_rk_rows.get(rel) or []),
                 },
             )
+            refuted_rows = (_refuted_claim_rows(
+                idx, round_dir, rel, lo, hi, active_agents)
+                if round_dir and (round_dir / "round.json").is_file() else [])
+            refuted_text, refuted_count, refuted_omitted = _refuted_claims_section(
+                refuted_rows)
+            txt += refuted_text
             name = rel.replace("/", "__") + (f".p{k}" if len(ch) > 1 else "") + ".md"
             (out / name).write_text(txt)
             man.append(
                 {"prompt": name, "file": rel, "range": [lo, hi], "bytes": len(txt),
+                 "refuted_claims": refuted_count,
+                 "refuted_claims_chars": len(refuted_text),
+                 "refuted_claims_omitted": refuted_omitted,
                  "template_version": tm["template_version"],
                  "template_hash": tm["template_hash"],
                  "agents_hash": tm["agents_hash"],

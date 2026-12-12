@@ -1488,11 +1488,11 @@ def reports(kind):
         CLASS_FILES.append(os.path.basename(f))
         for r in c.get("reports") or []:
             if r.get("zone") == "fixture":
-                if kind in ("target", "in_scope", "out_of_scope"):
+                if r.get("kind") == kind:
                     FIXTURE_REPORTS.append(
-                        {"execution": n, "kind": kind, "head": r["head"],
-                         "frames": r.get("frames"), "zone": "fixture",
-                         "report_class": r.get("report_class")})
+                        {"execution": n, "kind": r.get("kind"), "head": r["head"],
+                         "text": r.get("text"), "frames": r.get("frames"),
+                         "zone": "fixture", "report_class": r.get("report_class")})
                 continue
             if r.get("target_overlap") and kind == "background":
                 OVERLAP.append({"execution": n, "head": r["head"],
@@ -1509,7 +1509,9 @@ def reports(kind):
                           "scope_tier": r.get("scope_tier"),
                           "report_class": r.get("report_class"),
                           "target_hit": r.get("target_hit"),
-                          "scope_hit": r.get("scope_hit"), "text": r["text"]})
+                          "scope_hit": r.get("scope_hit"),
+                          "caller_scope_hit": r.get("caller_scope_hit"),
+                          "text": r["text"]})
     return o
 
 
@@ -1575,6 +1577,7 @@ d = {
     "leak_reports": [r for r in _leak_judged if r.get("verdict") == "reported"],
     "target_reports": reports("target"),
     "in_scope_reports": reports("in_scope"),
+    "caller_in_scope_reports": reports("caller_in_scope"),
     "out_of_scope_reports": reports("out_of_scope"),
     "background_reports": reports("background"),
     "baseline_dmesg": base,
@@ -1870,31 +1873,7 @@ elif d.get("verdict_downgraded"):
         + str(d["verdict_downgraded"]["why"]))
 
 _DC = _defect_classes()
-_lab = [dict(r, source="fixture_zone") for r in FIXTURE_REPORTS
-        if r.get("kind") in ("target", "in_scope")
-        and (not _DC or r.get("report_class") in _DC)]
-_bpf = P(f"{out}/fuzz/dmesg/{cid}.{kern}.baseline.class.json")
-if _bpf.is_file():
-    try:
-        _bpd = json.loads(_bpf.read_text()) or {}
-    except (OSError, ValueError):
-        _bpd = {}
-    _sc0 = _scope_map()
-    for _r in (_bpd.get("reports") or []):
-        if _DC and _r.get("report_class") not in _DC:
-            continue
-        _ins = [f for f in (_r.get("frames") or []) if f in _sc0]
-        if not _ins and not _r.get("scope_hit") and not _r.get("target_hit"):
-            continue
-        _lab.append({"source": "baseline", "kind": _r.get("kind"),
-                     "head": _r.get("head"), "frames": _r.get("frames"),
-                     "zone": None, "report_class": _r.get("report_class"),
-                     "scope_fns": _ins[:6],
-                     "_why": "**it is an in-scope defect report that fired in the baseline** - it is before the harness "
-                             "sent one byte, so it is not this pair's target. "
-                             "Still, on a clean image the lab (the fixtures, the boot, nfsdcld) "
-                             "woke an in-scope defect, so it is not buried as background "
-                             "."})
+_lab = _s4_oracle.fixture_lab_reports(FIXTURE_REPORTS, _DC, _scope_map())
 if _lab:
     d["lab_in_scope_reports"] = _lab
     _src = {}
@@ -1902,8 +1881,7 @@ if _lab:
         _src[_r.get("source")] = _src.get(_r.get("source"), 0) + 1
     d["lab_in_scope_why"] = (
         f"**{len(_lab)} in-scope reports the lab produced** - per place "
-        + " · ".join(f"{'the baseline dmesg' if k == 'baseline' else 'the fixture window'} {v}"
-                     for k, v in sorted(_src.items()))
+        + " · ".join(f"the fixture window {v}" for k, v in sorted(_src.items()))
         + ". They fired **before** the harness sent its first request, so they are not this pair's target "
           "report. Still, they are **defect reports inside the S0 scope**, so they are not buried as background "
           "- RESULT sends them to `recheck_bundles.jsonl`. The strand: "
