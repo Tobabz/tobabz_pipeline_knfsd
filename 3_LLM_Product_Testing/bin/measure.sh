@@ -131,7 +131,7 @@ fi
 echo "  uploading the code, tables, lab, harness and seed to the guest"
 cli "mkdir -p $GUEST_LAB/2/bin $GUEST_LAB/2/xdr $GUEST_LAB/2/out/xdr \
      $GUEST_LAB/2/harness $GUEST_LAB/2/seeds/$cid $GUEST_LAB/3/bin" </dev/null || exit 1
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/control_oracle.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
   src="$EXEC_S2/$f"
   [ -f "$src" ] || src="$S2/$f"
   [ -f "$src" ] || { echo "missing referee helper: $f" >&2; exit 1; }

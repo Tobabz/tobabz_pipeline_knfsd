@@ -2,6 +2,7 @@
 set -uo pipefail
 S2="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_BIN="$(cd "$S2/../bin" && pwd)"
+SOURCES_RULE="$S2/../1_LLM_With_Static_Analyzer/agents/sources.md"
 MODEL="${MODEL:?MODEL is missing - give the codex model to use}"
 EFFORT="${EFFORT:-xhigh}"
 CYBER="${CYBER:-}"
@@ -17,12 +18,17 @@ command -v codex >/dev/null 2>&1 || {
 pdir="${1:?the prompt directory}"; odir="${2:?the output directory}"
 work="$odir/.agent"
 mkdir -p "$work" "$odir"
-cp "${AGENTS_MD:-$S2/agents/gen/AGENTS.md}" "$work/AGENTS.md"
+{
+  cat "${AGENTS_MD:-$S2/agents/gen/AGENTS.md}"
+  printf '\n'
+  cat "$SOURCES_RULE"
+} > "$work/AGENTS.md"
 schema="${SCHEMA:-$S2/schemas/gen.json}"
 STAGE="${STAGE:-s2_gen}"
+SRC_FOR_S2="${SRC_FOR_S2:-$S2/../0_Pipeline_Preparation/work/src/linux-7.4-rc4}"
 fail_log="$odir/failures.jsonl"
 one() {
-  local p="$1" base out t rc err
+  local p="$1" base out t rc err call=()
   base="$(basename "$p" .md)"
   out="$odir/$base.json"
   [ -s "$out" ] && return 0
@@ -38,16 +44,18 @@ one() {
   for t in $(seq 1 "$TRIES"); do
     pb=$(wc -c <"$use")
     t0=$(date +%s)
-    timeout "$TMO" codex exec -m "$MODEL" -c model_reasoning_effort="$EFFORT" \
-      ${CYBER:+--cyber-access-program "$CYBER"} \
-      -s read-only --skip-git-repo-check --ephemeral \
-      -C "$work" --output-schema "$schema" \
-      -o "$out" - < "$use" > "$odir/$base.log" 2>&1
+    call=(python3 "$ROOT_BIN/codex_call.py"
+      --role "$STAGE" --model "$MODEL" --effort "$EFFORT" --work-dir "$work"
+      --add-dir "$SRC_FOR_S2"
+      --output-schema "$schema" --output "$out" --log "$odir/$base.log")
+    [ -n "$CYBER" ] && call+=(--cyber "$CYBER")
+    timeout "$TMO" "${call[@]}" < "$use"
     tmo_rc=$?
     echo "$base" >> "$odir/.calls"
     t1=$(date +%s); secs=$((t1 - t0))
     python3 "$ROOT_BIN/tokens.py" --ledger "${TOKENS:-$odir/tokens.jsonl}" \
       --log "$odir/$base.log" --stage "$STAGE" --id "$base" \
+      --audit "$odir/audit/$base.log.json" \
       --model "$MODEL" --effort "$EFFORT" --try "$t" \
       --ok "$([ -s "$out" ] && echo 1 || echo 0)" \
       --seconds "$secs" --prompt-bytes "$pb" \
@@ -65,7 +73,8 @@ one() {
       fi
       return 0
     fi
-    err=$(grep -m1 '^ERROR:' "$odir/$base.log" 2>/dev/null | cut -c1-200)
+    err=$(grep -h -m1 -E '^(ERROR|Error):' "$odir/$base.log.stderr" \
+          "$odir/$base.log" 2>/dev/null | cut -c1-200)
     case "$err" in
       *"flagged for possible cybersecurity risk"*) rc=cyber_filter ;;
       *"usage limit"*|*"usage_limit"*|*"purchase more credits"*) rc=usage_limit ;;
@@ -120,7 +129,7 @@ one() {
   return 1
 }
 export -f one
-export odir work MODEL EFFORT CYBER schema S2 TRIES TMO fail_log STAGE
+export odir work MODEL EFFORT CYBER schema S2 TRIES TMO fail_log STAGE SRC_FOR_S2
 export ROOT_BIN TOKENS
 mapfile -t prompts < <(ls "$pdir"/*.md 2>/dev/null | sort)
 echo "gen / $EFFORT / $MODEL - ${#prompts[@]} prompts, $PAR at a time"

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import glob
+import importlib.util
 import json
 import os
 import pathlib
@@ -9,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xdr
 import concurrency
+import control_oracle as CONTROL
 
 HERE = pathlib.Path(__file__).resolve().parent
 S2 = HERE.parent
@@ -107,6 +109,73 @@ def load():
             idx[key] = m
     R["_canon"] = idx
     return T, R
+
+
+_REQUEST_COMPILER = None
+
+
+def request_compiler():
+    global _REQUEST_COMPILER
+    if _REQUEST_COMPILER is None:
+        runner_path = HERE.parents[1] / "3_LLM_Product_Testing" / "bin" / "run_harness.py"
+        spec = importlib.util.spec_from_file_location("_seed_request_compiler", runner_path)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        _REQUEST_COMPILER = runner.compile_harness_requests
+    return _REQUEST_COMPILER
+
+
+def compile_value_error(exc):
+    if isinstance(exc, xdr.XdrError):
+        return True
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None:
+        return isinstance(cause, xdr.XdrError)
+    return (type(exc).__name__ == "Fail" and
+            getattr(exc, "kind", None) in ("static_check_failed", "setup_failed"))
+
+
+def check_declared_variants(T, R, harness, seed, compiler):
+    bad = []
+    controls = CONTROL.controls_of(harness)
+    if not controls:
+        return bad
+    for oi, oracle in enumerate(harness.get("oracle") or []):
+        if oracle not in controls:
+            continue
+        control = oracle.get("control") or {}
+        try:
+            step = int(control.get("step", oracle.get("step") or 0))
+        except (TypeError, ValueError):
+            bad.append(f"oracle[{oi}].control.step: an integer step is needed")
+            continue
+        steps = seed.get("steps") or []
+        args = ((steps[step].get("args") or {})
+                if 0 <= step < len(steps) else {})
+        for path, value in CONTROL.ctl_map(control, "args", "path").items():
+            current = args.get(path)
+            if isinstance(current, (list, dict)) and isinstance(value, str):
+                bad.append(
+                    f"oracle[{oi}].control.args.{path}: a {type(current).__name__} value is needed "
+                    f"(got a JSON string); write the control in its actual request shape")
+        slots = seed.get("slots") or {}
+        for name, value in CONTROL.ctl_map(control, "slots", "name").items():
+            current = slots.get(name)
+            if isinstance(current, (list, dict)) and isinstance(value, str):
+                bad.append(
+                    f"oracle[{oi}].control.slots.{name}: a {type(current).__name__} value is needed "
+                    f"(got a JSON string); write the control in its actual request shape")
+    if bad:
+        return bad
+    control_seed, _ = CONTROL.control_seed(harness, seed)
+    control_harness, _ = CONTROL.control_harness(harness)
+    try:
+        compiler(control_harness or harness, control_seed, T, R)
+    except Exception as exc:
+        if not compile_value_error(exc):
+            raise
+        bad.append(f"oracle control request compile failed: {type(exc).__name__}: {exc}")
+    return bad
 
 
 def check_roles(T, R):
@@ -343,7 +412,7 @@ def role_of_op(R, op, path):
     return m[path]
 
 
-def check(T, R, harness, seed, warn_out=None):
+def check(T, R, harness, seed, warn_out=None, compile_requests=None):
     bad = []
     warn = warn_out if warn_out is not None else []
     note = []
@@ -727,6 +796,16 @@ def check(T, R, harness, seed, warn_out=None):
                 bad.append(f"slots teardown does not clear up {lost} - the next candidate gets contaminated")
     elif in_steps:
         bad.append("there is no teardown - the state left behind contaminates the next candidate")
+    if not bad:
+        compiler = compile_requests or request_compiler()
+        try:
+            compiler(harness, seed, T, R)
+        except Exception as exc:
+            if not compile_value_error(exc):
+                raise
+            bad.append(f"request compile failed: {type(exc).__name__}: {exc}")
+    if not bad:
+        bad.extend(check_declared_variants(T, R, harness, seed, compiler))
     return bad
 
 

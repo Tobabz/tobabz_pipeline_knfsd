@@ -2196,6 +2196,19 @@ def _retire(root, cid, why):
             shutil.move(str(sp), str(dst))
 
 
+def _pinned_static_errors(root, cid, T, R):
+    hp = root / "harness" / "pinned" / f"{cid}.json"
+    sp = root / "harness" / "pinned" / "seeds" / cid / "0001.json"
+    if not hp.is_file() or not sp.is_file():
+        return ["the pinned harness or seed is missing"]
+    try:
+        harness = json.loads(hp.read_text())
+        seed = json.loads(sp.read_text())
+        return S.check(T, R, harness, seed)
+    except Exception as exc:
+        return [f"the pinned material could not be checked: {type(exc).__name__}: {exc}"]
+
+
 def main(argv):
     import datetime
     import shutil
@@ -2371,21 +2384,29 @@ def main(argv):
         st = json.dumps(sd, ensure_ascii=False, indent=1) + chr(10)
         pin = root / "harness" / "pinned" / f"{cid}.json"
         if pin.is_file():
-            alt = root / "harness" / "alt" / f"{cid}.json"
-            alt.parent.mkdir(parents=True, exist_ok=True)
-            alt.write_text(ht)
-            (root / "harness/alt/seeds" / cid).mkdir(parents=True, exist_ok=True)
-            _asp = root / "harness/alt/seeds" / cid / "0001.json"
-            _asp.parent.mkdir(parents=True, exist_ok=True)
-            _asp.write_text(st)
-            hp.write_text(pin.read_text())
-            ps = root / "harness/pinned/seeds" / cid / "0001.json"
-            if ps.is_file():
-                sp.parent.mkdir(parents=True, exist_ok=True)
-                sp.write_text(ps.read_text())
-            kept_pinned.append(cid)
-            made.append(cid)
-            continue
+            pin_bad = _pinned_static_errors(root, cid, T, R)
+            if not pin_bad:
+                alt = root / "harness" / "alt" / f"{cid}.json"
+                alt.parent.mkdir(parents=True, exist_ok=True)
+                alt.write_text(ht)
+                (root / "harness/alt/seeds" / cid).mkdir(parents=True, exist_ok=True)
+                _asp = root / "harness/alt/seeds" / cid / "0001.json"
+                _asp.parent.mkdir(parents=True, exist_ok=True)
+                _asp.write_text(st)
+                hp.write_text(pin.read_text())
+                ps = root / "harness/pinned/seeds" / cid / "0001.json"
+                if ps.is_file():
+                    sp.parent.mkdir(parents=True, exist_ok=True)
+                    sp.write_text(ps.read_text())
+                kept_pinned.append(cid)
+                made.append(cid)
+                continue
+            if hp.exists():
+                _retire(root, cid, "pinned_static_rejection")
+            harness["notes"] = (harness.get("notes") or []) + [
+                "the pinned report-producing harness is preserved under harness/pinned, but is no "
+                "longer selected because the current static checker rejected it: "
+                + " | ".join(pin_bad[:2])]
         if hp.is_file() and hp.read_text() != ht:
             _retire(root, cid, "regenerated")
         hp.parent.mkdir(parents=True, exist_ok=True)
@@ -2401,8 +2422,9 @@ def main(argv):
             f.unlink()
     for cid, why, gap in failed:
         hp = root / "harness" / f"{cid}.json"
-        if hp.exists() and not (root / "harness/pinned"
-                                / f"{cid}.json").is_file():
+        pin = root / "harness/pinned" / f"{cid}.json"
+        if hp.exists() and (not pin.is_file()
+                            or _pinned_static_errors(root, cid, T, R)):
             _retire(root, cid, "build_rejected")
         (bdir / f"{cid}.json").write_text(json.dumps(
             {"cand_id": cid, "stage": "build", "why": why,

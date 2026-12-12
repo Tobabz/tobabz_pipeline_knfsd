@@ -19,6 +19,7 @@ S1 = ROOT / "1_LLM_With_Static_Analyzer"
 S2 = ROOT / "2_LLM_Harness_Seed_Generator"
 S3 = ROOT / "3_LLM_Product_Testing"
 S4 = ROOT / "4_Targeted_Fuzzing"
+SOURCES_RULE = S1 / "agents/sources.md"
 RUNS = pathlib.Path(os.environ.get("RUNS_DIR") or (ROOT / "runs"))
 
 SELECT = os.environ.get("SELECT", "-")
@@ -94,6 +95,21 @@ def resolve_round():
 
 def state(rd):
     return json.loads((rd / "round.json").read_text())
+
+
+def ensure_sources_rule(rd):
+    if not SOURCES_RULE.is_file():
+        raise SystemExit(f"the fixed information-source rule is missing: {SOURCES_RULE}")
+    want = "sha256:" + hashlib.sha256(SOURCES_RULE.read_bytes()).hexdigest()
+    d = state(rd)
+    old = d.get("sources_rule_sha256")
+    if old and old != want:
+        raise SystemExit(f"round {d.get('round')} is fixed to source rule {old}, not {want}")
+    if not old:
+        d["sources_rule_sha256"] = want
+        (pathlib.Path(rd) / "round.json").write_text(
+            json.dumps(d, ensure_ascii=False, indent=1) + "\n")
+    return want
 
 
 def template_manifest(rd):
@@ -2668,6 +2684,7 @@ def main():
         return 2
     s0_ready()
     rd = resolve_round()
+    ensure_sources_rule(rd)
     tm = ensure_template(rd)
     try:
         os.environ.setdefault("CID_PREFIX", f"r{state(rd)['round']}-")

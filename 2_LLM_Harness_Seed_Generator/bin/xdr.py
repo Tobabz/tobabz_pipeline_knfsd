@@ -439,12 +439,15 @@ class Tables:
         return None
 
     def encode(self, type_name, value):
+        return self._encode_at(type_name, value, type_name)
+
+    def _encode_at(self, type_name, value, where):
         if isinstance(value, RawXdr):
             return bytes(value)
         if type_name in (None, "void"):
             return b""
         kind, d = self.resolve(type_name)
-        return self._enc_kind(kind, d, value, type_name)
+        return self._enc_kind(kind, d, value, where)
 
     def _enc_kind(self, kind, d, value, where):
         if kind == "builtin":
@@ -471,6 +474,9 @@ class Tables:
                 value = _uint32(value, where)
             return struct.pack(">I", value)
         if kind == "struct":
+            if not isinstance(value, dict):
+                raise XdrError(
+                    f"{where}: a struct is needed (got {type(value).__name__})")
             out = b""
             for f in d["fields"]:
                 if f["name"] not in value:
@@ -482,6 +488,9 @@ class Tables:
                 raise XdrError(f"{where}: fields that are not in the table {sorted(extra)}")
             return out
         if kind == "union":
+            if not isinstance(value, dict):
+                raise XdrError(
+                    f"{where}: a union is needed (got {type(value).__name__})")
             disc = d["discriminant"]
             if disc["name"] not in value:
                 raise XdrError(f"{where}: the discriminator {disc['name']!r} is missing")
@@ -509,7 +518,7 @@ class Tables:
     def _enc_field(self, f, value, where):
         k = f["kind"]
         if k == "basic":
-            return self.encode(f["type"], value)
+            return self._encode_at(f["type"], value, where)
         if k in ("string", "varopaque"):
             value, declared = _length_override(value, where)
             b = _as_bytes(value)
@@ -531,13 +540,13 @@ class Tables:
                 raise XdrError(f"{where}: an array is needed")
             out = (b"" if k == "fixarray" else
                    struct.pack(">I", len(value) if declared is None else declared))
-            for el in value:
-                out += self.encode(f["type"], el)
+            for index, el in enumerate(value):
+                out += self._encode_at(f["type"], el, f"{where}[{index}]")
             return out
         if k == "optional":
             if value is None:
                 return struct.pack(">I", 0)
-            return struct.pack(">I", 1) + self.encode(f["type"], value)
+            return struct.pack(">I", 1) + self._encode_at(f["type"], value, where)
         if k == "void":
             return b""
         raise XdrError(f"{where}: a kind that cannot be encoded {k!r}")

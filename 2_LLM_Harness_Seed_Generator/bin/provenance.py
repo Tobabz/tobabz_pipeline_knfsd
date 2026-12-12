@@ -17,6 +17,8 @@ BUILDER_PARTS = (
     "bin/rfc_xdr.py",
     "bin/rpclib.py",
     "bin/run_gen.sh",
+    "../bin/codex_call.py",
+    "../1_LLM_With_Static_Analyzer/agents/sources.md",
     "bin/seed.py",
     "bin/xdr.py",
     "bin/xdr_tables.py",

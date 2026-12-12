@@ -47,19 +47,28 @@ H0="$GEN/harness/$cid.json"
 SD0="$GEN/seeds/$cid/0001.json"
 HARNESS_SOURCE=current
 if [ -f "$GEN/harness/pinned/$cid.json" ] && [ "${PINNED_OFF:-0}" != 1 ]; then
-  H0="$GEN/harness/pinned/$cid.json"
+  PIN_H="$GEN/harness/pinned/$cid.json"
+  PIN_SD="$SD0"
   [ -f "$GEN/harness/pinned/seeds/$cid/0001.json" ] \
-    && SD0="$GEN/harness/pinned/seeds/$cid/0001.json"
-  HARNESS_SOURCE=pinned
-  if [ -f "$GEN/harness/pinned/$cid.spec.json" ]; then
-    PIN_SEED=$(python3 -c "
+    && PIN_SD="$GEN/harness/pinned/seeds/$cid/0001.json"
+  PIN_CHECK=$(python3 "$S2/bin/seed.py" check "$PIN_H" "$PIN_SD" 2>&1)
+  if [ "$?" = 0 ]; then
+    H0="$PIN_H"
+    SD0="$PIN_SD"
+    HARNESS_SOURCE=pinned
+    if [ -f "$GEN/harness/pinned/$cid.spec.json" ]; then
+      PIN_SEED=$(python3 -c "
 import json,sys
 print((json.load(open(sys.argv[1])) or {}).get('rng_seed') or '')" \
-      "$GEN/harness/pinned/$cid.spec.json" 2>/dev/null || echo "")
-    [ -n "${PIN_SEED:-}" ] && RNG_SEED="$PIN_SEED"
+        "$GEN/harness/pinned/$cid.spec.json" 2>/dev/null || echo "")
+      [ -n "${PIN_SEED:-}" ] && RNG_SEED="$PIN_SEED"
+    fi
+    echo " **measuring again with the specification that produced the report** - harness/pinned/$cid.json"
+    echo "     the execution random seed $RNG_SEED · to measure with the regenerated answer, PINNED_OFF=1"
+  else
+    echo " **the pinned harness no longer passes the current static check; measuring the S3-passed current harness**"
+    printf '%s\n' "$PIN_CHECK" | sed 's/^/     /'
   fi
-  echo " **measuring again with the specification that produced the report** - harness/pinned/$cid.json"
-  echo "     the execution random seed $RNG_SEED · to measure with the regenerated answer, PINNED_OFF=1"
 fi
 RJ="$TEST/reach/$cid.json"
 [ -f "$H0" ]  || { echo "no harness: $H0" >&2; exit 2; }
@@ -276,7 +285,7 @@ fi
 echo "  uploading the code, tables and lab to the guest"
 cli "mkdir -p $GUEST_LAB/2/bin $GUEST_LAB/2/xdr $GUEST_LAB/2/out/xdr \
      $GUEST_LAB/2/harness $GUEST_LAB/2/seeds/$cid $GUEST_LAB/3/bin" </dev/null || exit 1
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/control_oracle.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
   cli "cat > $GUEST_LAB/2/$f" < "$S2/$f" || exit 1
 done
 for f in "$S2"/out/xdr/*.json; do
@@ -291,7 +300,7 @@ put_ok() {
   have=$(cli "wc -c < $1" </dev/null 2>/dev/null | tr -d ' \r')
   [ "$want" = "$have" ] || { echo "the upload failed: $1 - sent $want bytes, the guest has ${have:-?} bytes" >&2; return 1; }
 }
-for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
+for f in bin/rpclib.py bin/xdr.py bin/seed.py bin/control_oracle.py bin/concurrency.py bin/lab.py xdr/field_roles.json; do
   put_ok "$GUEST_LAB/2/$f" "$S2/$f" || exit 1
 done
 for f in "$S2"/out/xdr/*.json; do
@@ -711,44 +720,67 @@ except Exception: print('')" 2>/dev/null)
       2>&1 | sed "s/^/      /" || true
     KERNEL="$KERNEL" S2="$S2" bash "$S4/bin/observe.sh" clean "$H0" "$WT" \
       2>&1 | sed "s/^/      /" || true
-    MVERD=unjudged
     if [ -f "$WT.leak.scan2.txt" ]; then
       python3 "$S2/bin/leak_oracle.py" --judge "$H0" "$WT.leak.before.txt" \
         "$WT.leak.scan1.txt" "$WT.leak.scan2.txt" --run "$MUTDIR/$n/run.json" \
         > "$MUTDIR/$n/leak.json" 2>/dev/null || true
-      MVERD=$(python3 -c "
-import json,sys
-try:
- d=json.load(open(sys.argv[1])); print("reported" if d.get("verdict")=="violated" else d.get("verdict") or "unjudged")
-except Exception: print("unjudged")" "$MUTDIR/$n/leak.json")
     fi
-    AFILE="$AFILE" python3 - "$n" "$tri" "$MVERD" "$MUTDIR/$n/leak.json" <<"PYLEAK"
+    MVERD=$(AFILE="$AFILE" python3 - "$n" "$tri" "$MUTDIR/$n/leak.json" <<'PYLEAK'
 import datetime, json, os, pathlib, sys
-n, tri, verdict, path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], pathlib.Path(sys.argv[4])
+n, tri, path = int(sys.argv[1]), int(sys.argv[2]), pathlib.Path(sys.argv[3])
+read_error = None
 try:
     trigger = json.loads(path.read_text())
-except Exception:
+except Exception as exc:
     trigger = None
+    read_error = f"{type(exc).__name__}: {exc}"
+source_verdict = trigger.get("verdict") if isinstance(trigger, dict) else None
+if source_verdict == "violated":
+    verdict = "reported"
+elif source_verdict in ("satisfied", "unjudged"):
+    verdict = source_verdict
+else:
+    verdict = "oracle_failed"
+row_why = ((trigger or {}).get("why") if isinstance(trigger, dict) else None)
+if verdict == "oracle_failed":
+    row_why = read_error or f"unknown leak verdict: {source_verdict!r}"
 row = {"n": n, "trial": tri, "verdict": verdict, "oracle_kind": "leak",
        "trigger": trigger, "control": None,
-       "why": (trigger or {}).get("why"),
+       "source_verdict": source_verdict,
+       "why": row_why,
        "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 if os.environ.get("CONFIRM_RUN"):
     row["_confirm"] = os.environ["CONFIRM_RUN"]
 with open(os.environ["AFILE"], "a") as f:
     f.write(json.dumps(row, ensure_ascii=False) + "\n")
+print(verdict)
 PYLEAK
+    )
+    MVERD="${MVERD:-oracle_failed}"
     if [ "$MVERD" = reported ]; then
       ORACLE_HIT=1
       printf "    %6s  %-14s %s\n" "$TAG" "leak found" "a target leak remained in the final scan"
+    elif [ "$MVERD" = oracle_failed ]; then
+      NORACLE=$((NORACLE+1))
+      say "{\"n\":$n,\"trial\":$tri,\"oracle_failed\":\"leak verdict was empty or unknown\"}"
+      echo "  !! LEAK ORACLE FAILED: leak.json had an empty, unknown, or unreadable verdict."
+      echo "     this execution is an oracle failure, not 'no leak'. See $MUTDIR/$n/leak.json and $AFILE"
     fi
   fi
   DEADWHY=$(alive) || true
+  RUNSTATE=$(printf '%s' "$RJSON" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("run") or "")
+except Exception:
+    print("")
+' 2>/dev/null)
   logrow() {
-    say "$(RWHY="$RWHY" DROVE_BASIS="$DROVE_BASIS" python3 -c "
+    say "$(RWHY="$RWHY" DROVE_BASIS="$DROVE_BASIS" RUN_STATE="$RUNSTATE" python3 -c "
 import json, os, sys
 r = {'n': int(sys.argv[1]), 'trial': int(sys.argv[2]), 'run_exit': int(sys.argv[3]),
-     'drove': sys.argv[4], 'report': sys.argv[5]}
+     'drove': sys.argv[4], 'report': sys.argv[5],
+     'run_state': os.environ.get('RUN_STATE') or None}
 if os.environ.get('CONFIRM_RUN'):
     r['_confirm'] = os.environ['CONFIRM_RUN']
 w = os.environ.get('RWHY') or ''
@@ -1029,9 +1061,10 @@ for r in _mine:
     if isinstance(r.get("n"), int) and "drove" in r:
         _last[r["n"]] = r
 drove = {i for i, r in _last.items() if r.get("drove") == "yes"}
+ran = {i for i, r in _last.items() if r.get("run_state") == "ok"}
 seen = {i for i in _last}
-ctl_ran = len([i for i in range(101, 101 + n) if i in drove])
-trig_ran = len([i for i in range(1, 1 + n) if i in drove])
+ctl_ran = len([i for i in range(101, 101 + n) if i in ran])
+trig_ran = len([i for i in range(1, 1 + n) if i in ran])
 _done = (len([i for i in range(1, 1 + n) if i in seen]) >= n
          and len([i for i in range(101, 101 + n) if i in seen]) >= n)
 ckind = os.environ.get("CONTROL_KIND") or "base_seed"
@@ -1152,6 +1185,9 @@ basis = "afile" if trig else "class" if cls_trig else "none"
 trig |= cls_trig
 ctl |= cls_ctl
 alone = (alone | cls_alone) if ckind == "declared" else set(ctl)
+trig &= ran
+ctl &= ran
+alone &= ran
 hit = len(trig)
 san_only = (os.environ.get("SAN_ONLY") == "1"
             or (basis == "class" and not kinds))
@@ -1204,6 +1240,12 @@ for _p, _ns in sorted(_unj.items()):
     _unm_why.append("%s %s could not be judged(unjudged)"
                     % (_p, "·".join(str(x) for x in _ns)))
 _lsame_bad = [] if san_only else _lsame
+_not_run = {
+    "trigger": [i for i in range(1, 1 + n) if i not in ran],
+    "control": [i for i in range(101, 101 + n) if i not in ran],
+    "alone": [i for i in range(201, 201 + n) if i not in ran],
+}
+_not_run = {k: v for k, v in _not_run.items() if v}
 ok = (basis != "none" and hit == n and not nt_hit and _nt_ok
       and not unmeasured and not _lsame_bad
       and (san_only or (not ctl and ctl_ran == n)))
@@ -1233,6 +1275,7 @@ out = {
     "control_reported": len(ctl), "control_runs": n,
     "control_ran": ctl_ran, "trigger_ran": trig_ran,
     "harness_alone": len(alone), "harness_alone_runs": n,
+    "not_run_phases": _not_run,
     "notraffic_reported": nt_hit, "notraffic_runs": nt_runs,
     "notraffic_heads": sorted(set(nt_heads))[:8],
     "notraffic_unmeasured": nt_unm,
@@ -1365,15 +1408,42 @@ if [ "$CONFIRM" = 0 ] \
    && [ "${AFILE_CONFIRM_RUN:-1}" = 1 ] && [ "${HIT_N:--1}" -ge 0 ] \
    && [ -d "$HIT_DIR/$HIT_N" ]; then
   echo " - **confirming execution $HIT_N on a new overlay**"
-  bash "$PREP/vm/run-lab.sh" recycle "$KERNEL" 2>&1 | sed 's/^/     /' || true
+  _confirm_run="${CONFIRM_RUN:-$(date -u +%Y%m%dT%H%M%SZ)}"
   _confirm_rc=0
-  timeout --signal=TERM --kill-after=60 "$CONFIRM_LIMIT_S" \
-  env AFILE_CONFIRM="$HIT_DIR/$HIT_N" CONFIRM_N="$CONFIRM_N" \
-  CONFIRM_RUN="${CONFIRM_RUN:-$(date -u +%Y%m%dT%H%M%SZ)}" \
-  ROUND_DIR="$ROUND_DIR" CANDIDATE_LIMIT_S="$CONFIRM_LIMIT_S" \
-  GEN="$GEN" TEST="${TEST:-}" OUT="$OUT" RNG_SEED="$RNG_SEED" \
-  S4_REACH="${S4_REACH:-}" LAB_WORKER="${LAB_WORKER:-0}" \
-    bash "$S4/bin/fuzz.sh" "$cid" "$KERNEL" 2>&1 | sed 's/^/     /' || _confirm_rc=${PIPESTATUS[0]}
+  _confirm_keep=0
+  _confirm_one() {
+    local _phase="$1" _i="$2"
+    bash "$PREP/vm/run-lab.sh" recycle "$KERNEL" 2>&1 | sed 's/^/     /' || true
+    timeout --signal=TERM --kill-after=60 "$CONFIRM_LIMIT_S" \
+    env AFILE_CONFIRM="$HIT_DIR/$HIT_N" CONFIRM_N="$CONFIRM_N" \
+    CONFIRM_RUN="$_confirm_run" CONFIRM_ONLY="$_phase" CONFIRM_I="$_i" \
+    KEEP_PREV="$_confirm_keep" \
+    CONFIRM_RESET="per phase(recycle + reboot)" \
+    CONFIRM_ORDER="trigger->control->alone->no traffic" \
+    ROUND_DIR="$ROUND_DIR" CANDIDATE_LIMIT_S="$CONFIRM_LIMIT_S" \
+    GEN="$GEN" TEST="${TEST:-}" OUT="$OUT" RNG_SEED="$RNG_SEED" \
+    S4_REACH="${S4_REACH:-}" LAB_WORKER="${LAB_WORKER:-0}" \
+      bash "$S4/bin/fuzz.sh" "$cid" "$KERNEL" 2>&1 | sed 's/^/     /'
+    _confirm_rc=${PIPESTATUS[0]}
+    _confirm_keep=1
+  }
+  if [ "$HAS_LEAK" = 1 ]; then
+    echo "     the leak oracle uses a fresh boot for every confirmation phase"
+    _confirm_has_control=0
+    python3 "$S2/bin/control_oracle.py" --has-control \
+      "$HIT_DIR/$HIT_N/harness.json" >/dev/null 2>&1 && _confirm_has_control=1
+    for _confirm_phase in trigger control alone notraffic; do
+      [ "$_confirm_phase" != alone ] || [ "$_confirm_has_control" = 1 ] || continue
+      _confirm_i=0
+      while [ "$_confirm_i" -lt "$CONFIRM_N" ]; do
+        _confirm_i=$((_confirm_i + 1))
+        _confirm_one "$_confirm_phase" "$_confirm_i"
+        [ "$_confirm_rc" = 0 ] || break 2
+      done
+    done
+  else
+    _confirm_one "" 1
+  fi
   if [ "$_confirm_rc" = 124 ]; then
     echo "     !! the separate ${CONFIRM_LIMIT_S}s confirming-run cap expired"
     mkdir -p "$OUT/confirm_timeout"

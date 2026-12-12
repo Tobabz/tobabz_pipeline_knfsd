@@ -3,6 +3,7 @@ set -uo pipefail
 
 S1="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT_BIN="$(cd "$S1/../bin" && pwd)"
+SOURCES_RULE="$S1/agents/sources.md"
 MODEL="${MODEL:?MODEL is missing - give the codex model to use}"
 CYBER="${CYBER:-}"
 PAR="${PAR:-4}"
@@ -39,23 +40,30 @@ atomic_write() {
     return 1
   fi
 }
+with_sources() {
+  cat "$@" || return 1
+  printf '\n'
+  cat "$SOURCES_RULE"
+}
 case "$role" in
   triage) [ -s "${S1_TEMPLATE_DIR:-}/AGENTS.md" ] || {
           echo "the frozen triage AGENTS.md is missing (S1_TEMPLATE_DIR=${S1_TEMPLATE_DIR:-})" >&2
           exit 1; }
         atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
           echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
-        atomic_write "$work/AGENTS.md" cat "$S1_TEMPLATE_DIR/AGENTS.md" \
+        atomic_write "$work/AGENTS.md" with_sources "$S1_TEMPLATE_DIR/AGENTS.md" \
             "$work/.policy.md" || exit 1 ;;
   hunt) atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
           echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
-        atomic_write "$work/AGENTS.md" cat "$S1/agents/common.md" "$work/.policy.md" \
+        atomic_write "$work/AGENTS.md" with_sources "$S1/agents/common.md" "$work/.policy.md" \
             "$S1/agents/$agent/AGENTS.md" || exit 1 ;;
-  relocate) atomic_write "$work/AGENTS.md" cat "$S1/agents/relocate/AGENTS.md" || exit 1 ;;
-  meta) atomic_write "$work/AGENTS.md" cat "$S1/agents/meta/AGENTS.md" || exit 1 ;;
+  relocate) atomic_write "$work/AGENTS.md" with_sources \
+              "$S1/agents/relocate/AGENTS.md" || exit 1 ;;
+  meta) atomic_write "$work/AGENTS.md" with_sources \
+          "$S1/agents/meta/AGENTS.md" || exit 1 ;;
   *)    atomic_write "$work/.policy.md" python3 "$S1/bin/oracle_policy.py" || {
           echo "cannot build the oracle policy (lab.json)" >&2; exit 1; }
-        atomic_write "$work/AGENTS.md" cat "$S1/agents/$agent/AGENTS.md" \
+        atomic_write "$work/AGENTS.md" with_sources "$S1/agents/$agent/AGENTS.md" \
             "$work/.policy.md" || exit 1 ;;
 esac
 schema="$S1/schemas/$role.json"
@@ -79,7 +87,7 @@ TMO="${TMO:-30m}"
 fail_log="$odir/failures.jsonl"
 
 one() {
-  local p="$1" base out t rc err attempted=0 add_dirs=()
+  local p="$1" base out t rc err attempted=0 add_dirs=() call=()
   base="$(basename "$p" .md)"
   out="$odir/$base.json"
   [ -s "$out" ] && return 0
@@ -90,17 +98,18 @@ one() {
   for t in $(seq 1 "$TRIES"); do
     attempted="$t"
     echo "$base" >> "$odir/.calls"
-    if [ "$role" = meta ]; then add_dirs=(--add-dir "$META_ROUND_DIR")
-    else add_dirs=(--add-dir "$SRCDIR"); fi
-    timeout "$TMO" codex exec \
-      -m "$MODEL" -c model_reasoning_effort="$effort" \
-      ${CYBER:+--cyber-access-program "$CYBER"} \
-      -s read-only --skip-git-repo-check --ephemeral \
-      -C "$work" "${add_dirs[@]}" \
-      ${schema:+--output-schema "$schema"} \
-      -o "$out" - < "$p" > "$odir/$base.log" 2>&1
+    if [ "$role" = meta ]; then add_dirs=("$META_ROUND_DIR")
+    else add_dirs=("$SRCDIR"); fi
+    call=(python3 "$ROOT_BIN/codex_call.py"
+      --role "$role" --model "$MODEL" --effort "$effort" --work-dir "$work"
+      --output "$out" --log "$odir/$base.log")
+    [ -n "$CYBER" ] && call+=(--cyber "$CYBER")
+    [ -n "$schema" ] && call+=(--output-schema "$schema")
+    for _dir in "${add_dirs[@]}"; do call+=(--add-dir "$_dir"); done
+    timeout "$TMO" "${call[@]}" < "$p"
     python3 "$ROOT_BIN/tokens.py" --ledger "${TOKENS:-$odir/tokens.jsonl}" \
       --log "$odir/$base.log" --stage "s1_$agent" --id "$base" \
+      --audit "$odir/audit/$base.log.json" \
       --model "$MODEL" --effort "$effort" --try "$t" \
       --ok "$([ -s "$out" ] && echo 1 || echo 0)" \
       || echo "  warning: could not write the token ledger ($base try $t) - tokens.py failed" >&2
@@ -114,7 +123,8 @@ one() {
       fi
       return 0
     fi
-    err=$(grep -m1 -E '^(ERROR|Error):' "$odir/$base.log" 2>/dev/null | cut -c1-240)
+    err=$(grep -h -m1 -E '^(ERROR|Error):' "$odir/$base.log.stderr" \
+          "$odir/$base.log" 2>/dev/null | cut -c1-240)
     case "$err" in
       *input_too_large*|*"Input exceeds the maximum length"*) rc=input_too_large ;;
       *invalid_json_schema*|*"Invalid schema for response_format"*) rc=invalid_schema ;;

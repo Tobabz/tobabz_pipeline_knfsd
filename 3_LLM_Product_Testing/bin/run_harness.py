@@ -1768,7 +1768,8 @@ def main(argv):
         harness = json.loads(pathlib.Path(a.harness).read_text())
         sd = json.loads(pathlib.Path(a.seed).read_text())
         T, R = SD.load()
-        bad = SD.check(T, R, harness, sd)
+        bad = SD.check(T, R, harness, sd,
+                       compile_requests=compile_harness_requests)
     except Exception as e:
         tb = traceback.format_exc()
         print(f"  !! {type(e).__name__}: {e}\n{tb}")

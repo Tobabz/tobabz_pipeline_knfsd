@@ -31,7 +31,9 @@ def main(argv=None):
         try:
             harness = json.loads(hp.read_text())
             seed = json.loads(sp.read_text())
-            bad = RUNNER.SD.check(T, R, harness, seed)
+            bad = RUNNER.SD.check(
+                T, R, harness, seed,
+                compile_requests=RUNNER.compile_harness_requests)
             if bad:
                 raise RUNNER.Fail("static_check_failed", " | ".join(bad))
             rows = RUNNER.compile_harness_requests(harness, seed, T, R)

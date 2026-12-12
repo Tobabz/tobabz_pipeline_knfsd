@@ -13,10 +13,12 @@ RUNNER_PARTS = (
     "bin/run_harness.py",
     "bin/gcov_calls.py",
     "bin/gate.sh",
+    "../bin/codex_call.py",
     "bin/s3_order.py",
     "bin/s3_judge.py",
     "bin/trace_marker_server.py",
     "agents/judge/AGENTS.md",
+    "../1_LLM_With_Static_Analyzer/agents/sources.md",
     "schemas/judge.json",
 )
 def _h(paths, base):

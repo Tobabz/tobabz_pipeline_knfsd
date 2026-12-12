@@ -86,6 +86,8 @@ def make_plan(harness, available, symbols=(), source_root=None):
         "trigger_probe": probe,
         "trigger_line_only": bool(trigger_fn and trigger_fn not in available and not probe),
         "trigger_point": harness.get("trigger_point"),
+        "source_root": str(source_root or ""),
+        "function_locations": harness.get("expected_order_locations") or {},
         "path_gates": gate_plan,
     }
 
@@ -194,6 +196,46 @@ def step_events(text, cid, functions):
     return groups
 
 
+def measured_source_line(gcov, file, line, function, locations, source_root=None):
+    key = f"{file}:{line}"
+    row = dict((gcov.get("lines") or {}).get(key) or {})
+    row.update({"key": key, "original_line": line, "used_line": line})
+    if not (row.get("measured") is True and row.get("count") is None):
+        return row
+    if source_root:
+        try:
+            source_lines = (pathlib.Path(source_root) / file).read_text(
+                errors="replace").splitlines()
+            source_text = source_lines[line - 1] if 0 < line <= len(source_lines) else ""
+        except OSError:
+            source_text = ""
+        if re.fullmatch(r"};?", source_text.strip()):
+            row["substitution_blocked_reason"] = (
+                "the measured original line is a closing brace; the next code line "
+                "can be outside its block")
+            return row
+    location = (locations or {}).get(function) or {}
+    span = location.get("line")
+    if location.get("file") != file or not (
+            isinstance(span, list) and len(span) == 2 and
+            span[0] <= line <= span[1]):
+        return row
+    counts = (gcov.get("line_counts") or {}).get(file) or {}
+    for candidate in range(line + 1, span[1] + 1):
+        count = counts.get(str(candidate))
+        if isinstance(count, int):
+            row.update({
+                "count": count,
+                "used_line": candidate,
+                "used_key": f"{file}:{candidate}",
+                "substitution_reason": (
+                    "the measured original line has count=null because it is not code; "
+                    "used the first following code line in the same function"),
+            })
+            break
+    return row
+
+
 def path_gate_results(plan, gcov, run, trace_text, cid):
     lines = gcov.get("lines") or {}
     groups = {g.get("step"): g for g in step_events(
@@ -202,14 +244,23 @@ def path_gate_results(plan, gcov, run, trace_text, cid):
     out = []
     for gate in plan.get("path_gates") or []:
         file, line, reject = gate.get("file"), gate.get("line"), gate.get("reject_line")
-        hit = (lines.get(f"{file}:{line}") or {}).get("count")
-        rejected = (lines.get(f"{file}:{reject}") or {}).get("count")
+        locations = plan.get("function_locations") or {}
+        hit_row = measured_source_line(
+            gcov, file, line, gate.get("function"), locations,
+            plan.get("source_root"))
+        reject_key = f"{file}:{reject}"
+        reject_row = dict(lines.get(reject_key) or {})
+        reject_row.update({"key": reject_key, "original_line": reject,
+                           "used_line": reject})
+        hit, rejected = hit_row.get("count"), reject_row.get("count")
         verdict = ("rejected" if isinstance(rejected, int) and rejected > 0 else
                    "passed" if isinstance(hit, int) and hit > 0 else "not_reached")
         step = gate.get("harness_step")
         marker = f"steps:{step}" if step is not None else None
         grp = groups.get(marker) or {"events": []}
         out.append({**gate, "condition_count": hit, "reject_count": rejected,
+                    "condition_line_measurement": hit_row,
+                    "reject_line_measurement": reject_row,
                     "verdict": verdict, "server_response": responses.get(step),
                     "trace_events": (grp.get("events") or [])[-20:]})
     return out
@@ -240,8 +291,10 @@ def judge(plan, trace_text, gcov, cid, strong_signal=False, run=None,
     chosen_stack = (ev[0].get("stack") or []) if ev else []
     order_ok = bool(groups) and all(x["passed"] for x in orders.values())
     tp = plan.get("trigger_point") or {}
-    key = f"{tp.get('file')}:{tp.get('line')}"
-    line = (gcov.get("lines") or {}).get(key) or {}
+    line = measured_source_line(
+        gcov, tp.get("file"), tp.get("line"),
+        plan.get("trigger_function"), plan.get("function_locations") or {},
+        plan.get("source_root"))
     line_ok = isinstance(line.get("count"), int) and line["count"] > 0
     overlap = None
     if set(orders) == {"path_a", "path_b"}:
@@ -263,7 +316,7 @@ def judge(plan, trace_text, gcov, cid, strong_signal=False, run=None,
                                 "order": result})
     return {"gate": "pass" if passed else "regenerate",
             "strong_signal": bool(strong_signal), "order_passed": order_ok,
-            "line_passed": line_ok, "trigger_line": dict(line, key=key),
+            "line_passed": line_ok, "trigger_line": line,
             "orders": orders, "events": ev, "observed": observed,
             "attribution": {"mode": "harness" if chosen.get("step") == "HARNESS" else
                                      "step" if chosen.get("step") is not None else "missing",
