@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import copy
 import importlib.util
 import os
 import pathlib
@@ -25,6 +26,11 @@ S2 = HERE.parent
 PREP = pathlib.Path(os.environ.get("PREP", S2.parent / "0_Pipeline_Preparation"))
 SURFACE = PREP / "surface.jsonl"
 ASYNC = PREP / "async_entry.json"
+SOURCE = PREP / (os.environ.get("KERNEL_SRC") or "work/src/linux-7.4-rc4")
+sys.path.insert(0, str(S2.parent / "1_LLM_With_Static_Analyzer/bin"))
+import cfuncs
+sys.path.insert(0, str(PREP / "bin"))
+import scopelib
 DEFERRED_WAIT = int((LAB.get("capabilities") or {}).get("callback_soft_timeout_s") or 0)
 
 BOOL = {"true": True, "false": False, "1": True, "0": False}
@@ -68,6 +74,62 @@ def fn_at(rows, f, line):
     return None
 
 
+_SOURCE_RANGES = {}
+_SOURCE_INDEX = {}
+
+
+def _source_ranges(source_root, rel):
+    key = (str(pathlib.Path(source_root).resolve()), str(rel))
+    if key in _SOURCE_RANGES:
+        return _SOURCE_RANGES[key]
+    root = pathlib.Path(source_root).resolve()
+    path = (root / str(rel)).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return []
+    if not path.is_file():
+        return []
+    got = cfuncs.scan(path.read_text(encoding="utf-8", errors="replace"))
+    _SOURCE_RANGES[key] = got
+    return got
+
+
+def source_fn_at(source_root, rel, line):
+    if not rel or not isinstance(line, int):
+        return None
+    for fn, start, end in _source_ranges(source_root, rel):
+        if start <= line <= end:
+            return fn
+    return None
+
+
+def _scope_source_files(source_root):
+    root = pathlib.Path(source_root).resolve()
+    key = str(root)
+    if key in _SOURCE_INDEX:
+        return _SOURCE_INDEX[key]
+    if root == SOURCE.resolve() and (PREP / "scope.json").is_file():
+        files = [str(rel) for rel in scopelib.matched_files(PREP, root)
+                 if scopelib.ok(PREP, rel)]
+    else:
+        files = [str(path.relative_to(root)) for path in root.rglob("*")
+                 if path.is_file() and path.suffix in (".c", ".h")]
+    _SOURCE_INDEX[key] = files
+    return files
+
+
+def source_file_for_fn(source_root, fn, hints=()):
+    if not fn:
+        return None
+    files = list(dict.fromkeys([str(h) for h in hints if h]
+                               + _scope_source_files(source_root)))
+    for rel in files:
+        if any(name == fn for name, _start, _end in _source_ranges(source_root, rel)):
+            return rel
+    return None
+
+
 def load_async():
     if (LAB.get("capabilities") or {}).get("callback_listener"):
         return {}
@@ -78,7 +140,7 @@ def load_async():
     return json.loads(ASYNC.read_text()).get("functions") or {}
 
 
-def reach_targets(h, byfn, rows, undriv=None):
+def reach_targets(h, byfn, rows, undriv=None, source_root=SOURCE):
     undriv = undriv or {}
 
     def mk(d):
@@ -96,16 +158,23 @@ def reach_targets(h, byfn, rows, undriv=None):
     out, seen = [], set()
     loc = h.get("location") or {}
     lf = fn_at(rows, loc.get("file"), loc.get("line")) if loc.get("line") else None
+    from_source = False
+    if not lf and loc.get("file") and isinstance(loc.get("line"), int):
+        lf = source_fn_at(source_root, loc.get("file"), loc.get("line"))
+        from_source = bool(lf)
     if lf:
-        out.append(mk({"fn": lf, "file": loc["file"], "why": "location"}))
+        out.append(mk({"fn": lf, "file": loc["file"], "why": "location",
+                       **({"note": "not in the S0 map"} if from_source else {})}))
         seen.add(lf)
     for fn in chain_funcs(h):
         if fn in seen:
             continue
         f = byfn.get(fn)
         if f is None:
-            out.append(mk({"fn": fn, "file": None, "why": "trigger_path",
-                           "note": "it is not in surface - either out of scope or under a different name"}))
+            f = source_file_for_fn(source_root, fn, hints=(loc.get("file"),))
+            out.append(mk({"fn": fn, "file": f, "why": "trigger_path",
+                           "note": ("not in the S0 map" if f else
+                                    "it is not in the S0 map or the scoped source files")}))
         else:
             out.append(mk({"fn": fn, "file": f, "why": "trigger_path"}))
         seen.add(fn)
@@ -172,6 +241,87 @@ def checked_order(rec, generated, approved=None):
 def _field_path_matches(path, field):
     path, field = str(path or ""), str(field or "")
     return path == field or path.endswith("." + field) or field.endswith("." + path)
+
+
+def _flatten_seed_args(args):
+    out = {}
+
+    def walk(path, value):
+        out[path] = value
+        if isinstance(value, dict):
+            for key, child in value.items():
+                walk(f"{path}.{key}", child)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                walk(f"{path}[{index}]", child)
+
+    for path, value in (args or {}).items():
+        walk(str(path), value)
+    return out
+
+
+def _gate_parts(value):
+    return [part.strip() for part in str(value or "").split("/") if part.strip()]
+
+
+def _bundled_gate_value(step, args, controller, mapped, T=None, R=None):
+    ctl, field = _norm_gate_field(controller), _norm_gate_field(mapped)
+    if mapped in ("@harness.fh", "@harness.auth", "@harness.identity"):
+        return True, mapped, mapped, "runner-filled"
+    length_key = _wire_length_key(field) or _wire_length_key(ctl)
+    if length_key:
+        value = (step.get("wire") or {}).get(length_key)
+        return value is not None, value, f"@step.wire.{length_key}", "step-field"
+    if ctl in ("rpc.program", "program") or field in ("prog", "rpc.program"):
+        value = step.get("prog")
+        return bool(value), value, "@step.prog", "step-field"
+    if ctl in ("rpc.program_version", "program_version", "rpc.version", "version") or \
+            field in ("program_version", "rpc.program_version", "version"):
+        prog = str(step.get("prog") or "")
+        value = "4" if prog.startswith("nfs4") else "".join(c for c in prog if c.isdigit())
+        return bool(value), value, "@step.prog", "step-field"
+    if ctl in ("rpc.procedure", "procedure") or field in ("proc", "rpc.procedure"):
+        value = step.get("proc")
+        return bool(value), value, "@step.proc", "step-field"
+    if ctl.endswith("minorversion") or field.endswith("minorversion"):
+        prog = str(step.get("prog") or "")
+        value = S.nfs4_minor(prog) if prog.startswith("nfs4") else None
+        return value is not None, value, "@step.prog", "step-field"
+    if field in ("auth", "@harness.auth") and _auth_semantic(ctl):
+        value = _auth_value(step)
+        return bool(value), value, "@step.auth", "step-field"
+    runner = _runner_gate_value(T, R, step, mapped, controller)
+    if runner is not None:
+        value, encoded_by, _role = runner
+        return value is not None, value, encoded_by, "runner-filled"
+    flat = _flatten_seed_args(args)
+    hit = next(((path, value) for path, value in flat.items()
+                if _field_path_matches(path, mapped)), None)
+    return ((True, hit[1], hit[0], "encoded") if hit is not None
+            else (False, None, mapped, "encoded"))
+
+
+def _builder_gate_context(step_index, fields, dropped_fields, builder_fixes):
+    fields = [str(x) for x in fields if str(x or "").strip()]
+    details = []
+    for row in dropped_fields or []:
+        if row.get("step") != f"steps[{step_index}]":
+            continue
+        dropped = str(row.get("field") or "")
+        if not any(_field_path_matches(dropped, field) or
+                   dropped.startswith(field + ".") or field.startswith(dropped + ".")
+                   for field in fields):
+            continue
+        accepted = ", ".join(row.get("accepted") or []) or "<none>"
+        details.append(
+            f"builder dropped field {dropped!r}: {row.get('reason')}; "
+            f"accepted fields for that op: {accepted}")
+    prefix = f"steps[{step_index}]:"
+    for fix in builder_fixes or []:
+        if str(fix).startswith(prefix) and any(word in str(fix).lower()
+                                                    for word in ("dropped", "normalised")):
+            details.append(f"builder fix: {fix}")
+    return ("; " + " | ".join(dict.fromkeys(details))) if details else ""
 
 
 def _norm_gate_field(field):
@@ -343,7 +493,8 @@ def _step_ops_value(step, *fields):
 
 
 def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
-                       T=None, R=None, generated_indexes=None):
+                       T=None, R=None, generated_indexes=None,
+                       dropped_fields=None, builder_fixes=None):
     rows = list(card.get("request_sketch") or [])
     sketch = {int(row["step"]): row for row in rows
               if isinstance(row.get("step"), int)}
@@ -370,6 +521,48 @@ def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
                     for x in generated_steps[i].get("gate_fields") or []
                     if isinstance(x.get("gate"), int)}
         wire_field = mappings.get(no) or field
+        controller_parts = _gate_parts(field)
+        mapped_parts = _gate_parts(wire_field)
+        if len(controller_parts) > 1 or len(mapped_parts) > 1:
+            if not mapped_parts:
+                mapped_parts = controller_parts
+            resolved_parts = []
+            missing_parts = []
+            values = {}
+            encodings = {}
+            statuses = []
+            for part_index, mapped_part in enumerate(mapped_parts):
+                ctl_part = (controller_parts[part_index]
+                            if part_index < len(controller_parts) else mapped_part)
+                named, resolved_part = _resolve_named_op_field(
+                    generated_steps[i], mapped_part)
+                if named and resolved_part is None:
+                    missing_parts.append(mapped_part)
+                    continue
+                mapped_part = resolved_part if named else mapped_part
+                present, value, encoded_by, part_status = _bundled_gate_value(
+                    generated_steps[i], args, ctl_part, mapped_part, T, R)
+                resolved_parts.append(mapped_part)
+                if not present:
+                    missing_parts.append(mapped_part)
+                    continue
+                values[ctl_part] = value
+                encodings[ctl_part] = encoded_by
+                statuses.append(part_status)
+            if missing_parts:
+                context = _builder_gate_context(
+                    i, mapped_parts + controller_parts, dropped_fields, builder_fixes)
+                raise S.Bad(
+                    f"steps[{i}] does not encode path gate {no}; missing controller parts "
+                    f"{missing_parts!r} from {field!r} (mapped XDR paths {mapped_parts!r})"
+                    + context)
+            bindings.append({
+                "gate": no, "step": step_no, "controller": field,
+                "encoded_by": encodings, "value": values,
+                "status": "runner-filled" if statuses and
+                          all(s == "runner-filled" for s in statuses) else "encoded",
+            })
+            continue
         named_op, resolved = _resolve_named_op_field(generated_steps[i], wire_field)
         if named_op and resolved is None:
             raise S.Bad(f"steps[{i}] path gate {no} names an operation absent from the step: "
@@ -487,10 +680,14 @@ def checked_path_gates(card, generated_steps, seed_steps, bindings_out=None,
         elif wire_field.startswith("@harness."):
             raise S.Bad(f"steps[{i}] maps path gate {no} to unknown harness field {wire_field!r}")
         else:
-            got = next((v for p, v in args.items() if _field_path_matches(p, wire_field)), None)
+            flat_args = _flatten_seed_args(args)
+            got = next((v for p, v in flat_args.items()
+                        if _field_path_matches(p, wire_field)), None)
         if got is None and not missing:
+            context = _builder_gate_context(
+                i, [field, wire_field], dropped_fields, builder_fixes)
             raise S.Bad(f"steps[{i}] does not encode path gate {no} controller field "
-                        f"{field!r} (mapped XDR path {wire_field!r})")
+                        f"{field!r} (mapped XDR path {wire_field!r})" + context)
         bindings.append({"gate": no, "step": step_no, "controller": field,
                          "encoded_by": wire_field, "value": got, "status": status,
                          **({"missing": missing} if missing else {})})
@@ -787,8 +984,161 @@ OP_DEFAULT_BYTES = {
 }
 
 
+_FATTR4_NAMED = {
+    "size": (4, 64),
+    "mode": (33, 32),
+}
+
+
+def _fattr_integer(raw, path, bits):
+    if isinstance(raw, bool):
+        raise S.Bad(f"{path}: a {bits}-bit integer is needed ({raw!r})")
+    try:
+        if isinstance(raw, int):
+            value = raw
+        else:
+            text = str(raw).strip()
+            if path.endswith(".mode") and re.fullmatch(r"[1-9][0-9]*", text):
+                raise S.Bad(
+                    f"{path}: an unprefixed digit string is ambiguous for a mode; "
+                    "write it as an integer, or as 0o644 or 0644")
+            try:
+                value = int(text, 0)
+            except ValueError:
+                value = int(text, 8) if re.fullmatch(r"0[0-7]+", text) else None
+    except (TypeError, ValueError):
+        value = None
+    if value is None or not 0 <= value < (1 << bits):
+        raise S.Bad(f"{path}: a {bits}-bit unsigned integer is needed ({raw!r})")
+    return value
+
+
+def _fold_named_fattrs(flat, specs, where, fixes):
+    bases = sorted({key[:-len(".attrmask")] for key in specs
+                    if key.endswith(".attrmask") and
+                    key[:-len(".attrmask")] + ".attr_vals" in specs})
+    for base in bases:
+        named = {key[len(base) + 1:]: key for key in list(flat)
+                 if key.startswith(base + ".") and
+                 key not in (base + ".attrmask", base + ".attr_vals")}
+        if not named:
+            continue
+        unsupported = sorted(name for name in named if name not in _FATTR4_NAMED)
+        if unsupported:
+            raise S.Bad(
+                f"{where}: unsupported named fattr4 fields {unsupported!r} under {base}; "
+                f"supported named fields are {sorted(_FATTR4_NAMED)!r} "
+                "(or write attrmask and attr_vals directly)")
+        if base + ".attrmask" in flat or base + ".attr_vals" in flat:
+            raise S.Bad(f"{where}: {base} mixes named fattr4 fields with raw attrmask/attr_vals")
+        encoded = []
+        bits = []
+        for name in sorted(named, key=lambda item: _FATTR4_NAMED[item][0]):
+            number, width = _FATTR4_NAMED[name]
+            value = _fattr_integer(flat[named[name]], named[name], width)
+            bits.append(number)
+            encoded.append(value.to_bytes(width // 8, "big"))
+        words = [0] * (max(bits) // 32 + 1)
+        for number in bits:
+            words[number // 32] |= 1 << (number % 32)
+        for key in named.values():
+            flat.pop(key)
+        flat[base + ".attrmask"] = words
+        flat[base + ".attr_vals"] = b"".join(encoded).hex()
+        fixes.append(
+            f"{where}: encoded named fattr4 fields {sorted(named)!r} under {base} "
+            "as attrmask and attr_vals")
+
+
+def _nested_tokens(path, base):
+    suffix = path[len(base):]
+    tokens = []
+    while suffix:
+        if suffix.startswith("["):
+            match = re.match(r"^\[([0-9]+)\]", suffix)
+            if not match:
+                return None
+            tokens.append(int(match.group(1)))
+            suffix = suffix[match.end():]
+        elif suffix.startswith("."):
+            match = re.match(r"^\.([A-Za-z_][A-Za-z0-9_]*)", suffix)
+            if not match:
+                return None
+            tokens.append(match.group(1))
+            suffix = suffix[match.end():]
+        else:
+            return None
+    return tokens
+
+
+def _put_nested(current, tokens, value, path):
+    if tokens == ["declared_length"]:
+        if isinstance(current, dict) and "declared_length" in current:
+            current = copy.deepcopy(current)
+            current["declared_length"] = value
+            return current
+        return {"data": copy.deepcopy(current) if current is not None else [],
+                "declared_length": value}
+    if not tokens:
+        return value
+    root = copy.deepcopy(current)
+    if root is None:
+        root = [] if isinstance(tokens[0], int) else {}
+    node = root
+    for pos, token in enumerate(tokens):
+        last = pos == len(tokens) - 1
+        next_token = None if last else tokens[pos + 1]
+        if isinstance(token, int):
+            if not isinstance(node, list):
+                raise S.Bad(f"{path}: cannot put an indexed child inside {type(node).__name__}")
+            while len(node) <= token:
+                node.append(None)
+            if last:
+                if node[token] not in (None, value):
+                    raise S.Bad(f"{path}: conflicts with the aggregate value already written")
+                node[token] = value
+            else:
+                if node[token] is None:
+                    node[token] = [] if isinstance(next_token, int) else {}
+                node = node[token]
+        else:
+            if not isinstance(node, dict):
+                raise S.Bad(f"{path}: cannot put field {token!r} inside {type(node).__name__}")
+            if last:
+                if token in node and node[token] != value:
+                    raise S.Bad(f"{path}: conflicts with the aggregate value already written")
+                node[token] = value
+            else:
+                if token not in node or node[token] is None:
+                    node[token] = [] if isinstance(next_token, int) else {}
+                node = node[token]
+    return root
+
+
+def _fold_nested_fields(flat, specs, where, fixes):
+    folded = []
+    for path in sorted(list(flat), key=lambda item: (len(item), item)):
+        if path in specs:
+            continue
+        bases = [base for base in specs
+                 if path.startswith(base + ".") or path.startswith(base + "[")]
+        if not bases:
+            continue
+        base = max(bases, key=len)
+        tokens = _nested_tokens(path, base)
+        if not tokens:
+            continue
+        flat[base] = _put_nested(flat.get(base), tokens, flat[path], path)
+        flat.pop(path)
+        folded.append((path, base))
+    if folded:
+        fixes.append(
+            f"{where}: folded nested fields "
+            + ", ".join(f"{path} into {base}" for path, base in folded))
+
+
 def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
-             ident=None):
+             ident=None, dropped_out=None):
     flat = {}
     for it in pairs or []:
         flat[it.get("path")] = it.get("value")
@@ -838,6 +1188,11 @@ def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
         fixes.append(f"{where}: took the fields the runner fills, {drop_h}, out of the seed "
                      f"- not refusing it, sending the runner's values")
 
+    explicit_specs = specs_of(flat)
+    _fold_named_fattrs(flat, explicit_specs, where, fixes)
+    explicit_specs = specs_of(flat)
+    _fold_nested_fields(flat, explicit_specs, where, fixes)
+
     for _ in range(4):
         add = {}
         for key, lf in specs_of(flat).items():
@@ -870,12 +1225,21 @@ def fix_args(T, R, prog, proc, pairs, ops, slots, mut, where, fixes, cid="x",
         fixes.append(f"{where}: filled the missing fields {sorted(add)} with their type defaults")
 
     final = specs_of(flat)
+    _fold_named_fattrs(flat, final, where, fixes)
+    final = specs_of(flat)
+    _fold_nested_fields(flat, final, where, fixes)
+    final = specs_of(flat)
     drop = sorted(k for k in flat if k not in final)
     if drop:
+        accepted = sorted(set(final) | (set(HEAD_PATHS) if ops else set()))
+        reason = "it is neither a selected union arm nor a field in the operation table"
+        if dropped_out is not None:
+            dropped_out.extend({"step": where, "field": key, "reason": reason,
+                                "accepted": accepted} for key in drop)
         for k in drop:
             flat.pop(k)
-        fixes.append(f"{where}: dropped the fields {drop} that are not in the table (either an unchosen union "
-                     f"arm or not a field of that op)")
+        fixes.append(f"{where}: dropped the fields {drop}: {reason}; "
+                     f"accepted fields for that op are {accepted}")
     out = {q: coerce_spec(T, prog, "COMPOUND" if ops else proc, q, final[q], v)
            for q, v in flat.items()}
     for key in list(out):
@@ -920,14 +1284,24 @@ def _callback_sec_parm(value, uid=0, gid=0):
         raise S.Bad(f"callback security flavor {value!r} is not AUTH_NONE, AUTH_SYS, or RPCSEC_GSS")
     row["cb_secflavor"] = {"AUTH_NONE": 0, "AUTH_SYS": 1, "RPCSEC_GSS": 6}[flavor]
     if flavor == "AUTH_SYS":
-        row.setdefault("cbsp_sys_cred", {"stamp": 0, "machinename": "",
-                                         "uid": uid, "gid": gid, "gids": []})
+        defaults = {"stamp": 0, "machinename": "",
+                    "uid": uid, "gid": gid, "gids": []}
+        supplied = row.get("cbsp_sys_cred")
+        if supplied is not None and not isinstance(supplied, dict):
+            raise S.Bad("callback AUTH_SYS cbsp_sys_cred has to be a record")
+        defaults.update(supplied or {})
+        row["cbsp_sys_cred"] = defaults
     elif flavor == "RPCSEC_GSS":
-        row.setdefault("cbsp_gss_handles", {
+        defaults = {
             "gcbp_service": "RPC_GSS_SVC_NONE",
             "gcbp_handle_from_server": "",
             "gcbp_handle_from_client": "",
-        })
+        }
+        supplied = row.get("cbsp_gss_handles")
+        if supplied is not None and not isinstance(supplied, dict):
+            raise S.Bad("callback RPCSEC_GSS cbsp_gss_handles has to be a record")
+        defaults.update(supplied or {})
+        row["cbsp_gss_handles"] = defaults
     return row
 
 
@@ -1949,6 +2323,7 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                        for i, t in enumerate(g.get(b) or [])], g, fixes)
     slots = list(g.get("slots") or [])
     sd_steps = []
+    dropped_fields = []
     for i, (t, gs) in enumerate(zip(eff, gsteps)):
         if t.get("action"):
             sd_steps.append({"args": {}})
@@ -1956,12 +2331,14 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
         args = fix_args(T, R, t.get("prog"), t.get("proc"), gs.get("args"),
                         gs.get("ops"), slots,
                         set(), f"steps[{i}]", fixes,
-                        rec["cand_id"], ident=gs.get("as"))
+                        rec["cand_id"], ident=gs.get("as"),
+                        dropped_out=dropped_fields)
         gs["args"] = [{"path": k, "value": v} for k, v in args.items()]
         sd_steps.append({"args": args})
     path_gate_bindings = []
     path_gates = checked_path_gates(
-        card, gsteps, sd_steps, path_gate_bindings, T, R, request_indexes)
+        card, gsteps, sd_steps, path_gate_bindings, T, R, request_indexes,
+        dropped_fields=dropped_fields, builder_fixes=fixes)
 
     def mk_step(t, s, index):
         cidx = card_by_generated.get(index)
@@ -2000,12 +2377,39 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
             out["wire"] = dict(s["wire"])
         return out
 
+    loc = h.get("location") or {}
     targets = reach_targets(h, byfn or {}, rows or [], undriv)
     trigger_fn = trigger_point.get("function")
     if trigger_fn and trigger_fn not in {row.get("fn") for row in targets}:
-        targets.append({"fn": trigger_fn,
-                        "file": trigger_point.get("file") or byfn.get(trigger_fn),
-                        "why": "immutable S1 trigger_point"})
+        trigger_file = (trigger_point.get("file") or byfn.get(trigger_fn)
+                        or source_file_for_fn(SOURCE, trigger_fn,
+                                              hints=(loc.get("file"),)))
+        targets.append({"fn": trigger_fn, "file": trigger_file,
+                        "why": "immutable S1 trigger_point",
+                        **({"note": "not in the S0 map"}
+                           if trigger_file and trigger_fn not in byfn else {})})
+
+    order_paths = (expected_order.values() if isinstance(expected_order, dict)
+                   else [expected_order])
+    order_functions = list(dict.fromkeys(fn for path in order_paths for fn in path))
+    order_files = {}
+    order_locations = {}
+    for fn in order_functions:
+        file_name = byfn.get(fn) or source_file_for_fn(
+            SOURCE, fn, hints=(loc.get("file"), trigger_point.get("file")))
+        if file_name:
+            order_files[fn] = file_name
+        surface_row = next((row for row in (rows or []) if row.get("fn") == fn), None)
+        if surface_row:
+            order_locations[fn] = {"file": surface_row.get("file"),
+                                   "line": surface_row.get("line")}
+        elif file_name:
+            source_row = next(((start, end) for name, start, end in
+                               _source_ranges(SOURCE, file_name) if name == fn), None)
+            if source_row:
+                order_locations[fn] = {"file": file_name,
+                                       "line": list(source_row),
+                                       "note": "not in the S0 map"}
 
     oracle = pick_oracle(rec, g)
     validate_oracle_target_symbols(oracle)
@@ -2025,15 +2429,8 @@ def build(rec, g, T, R, byfn=None, rows=None, src=None, undriv=None,
                                      if row["status"] == "harness language missing"],
         "preconditions": card.get("preconditions") or [],
         "expected_order": expected_order,
-        "expected_order_files": {
-            fn: byfn.get(fn) for path in
-            (expected_order.values() if isinstance(expected_order, dict) else [expected_order])
-            for fn in path if byfn.get(fn)},
-        "expected_order_locations": {
-            fn: {"file": row.get("file"), "line": row.get("line")}
-            for path in (expected_order.values()
-                         if isinstance(expected_order, dict) else [expected_order])
-            for fn in path for row in (rows or []) if row.get("fn") == fn},
+        "expected_order_files": order_files,
+        "expected_order_locations": order_locations,
         "gate": (rec.get("fact") or {}).get("gate"),
         "reach_targets": targets,
         "oracle": oracle,

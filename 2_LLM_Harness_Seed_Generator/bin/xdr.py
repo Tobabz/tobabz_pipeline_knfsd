@@ -485,7 +485,10 @@ class Tables:
                 out += self._enc_field(f, value[f["name"]], f"{where}.{f['name']}")
             extra = set(value) - {f["name"] for f in d["fields"]}
             if extra:
-                raise XdrError(f"{where}: fields that are not in the table {sorted(extra)}")
+                accepted = [f["name"] for f in d["fields"]]
+                raise XdrError(
+                    f"{where}: fields that are not in the table {sorted(extra)} "
+                    f"(the fields this struct accepts are: {accepted})")
             return out
         if kind == "union":
             if not isinstance(value, dict):

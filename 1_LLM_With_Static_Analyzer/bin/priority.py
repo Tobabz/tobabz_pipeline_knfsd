@@ -67,10 +67,12 @@ def rank_bundles(bundles, surface_rows, changed):
         ranges = bundle.get("ranges") or []
         cited = [r for r in surface_rows if any(_overlaps(q, r) for q in ranges)]
         changed_hit = [r for r in changed if any(_overlaps(q, r) for q in ranges)]
+        executed = any(r.get("e3") == "confirmed" for r in cited)
         scores = {
             "s0_location": max((s0_location_score(r) for r in cited),
                                default=0),
             "changed_7_4": int(bool(changed_hit)),
+            "s0_executed": int(executed),
         }
         classes = bundle.get("suspect_class") or ["(none)"]
         ranked.append({
@@ -78,7 +80,7 @@ def rank_bundles(bundles, surface_rows, changed):
             "suspect_class": classes[0],
             "scores": scores,
             "total": sum(scores.values()),
-            "e3_confirmed": any(r.get("e3") == "confirmed" for r in cited),
+            "e3_confirmed": executed,
             "changed_functions": sorted({f"{r['file']}:{r['fn']}" for r in changed_hit}),
             "tie_key": _tie_key(bundle),
         })
@@ -99,16 +101,18 @@ def rank_candidates(records, changed=None):
         }
         changed_hit = [row for row in changed if _overlaps(point, row)]
         fact = rec.get("fact") or {}
+        executed = fact.get("e3") == "confirmed"
         scores = {
             "s0_location": s0_location_score(fact),
             "changed_7_4": int(bool(changed_hit)),
+            "s0_executed": int(executed),
         }
         ranked.append({
             "cand_id": rec["cand_id"],
             "suspect_class": hypothesis.get("class") or rec.get("class") or "(none)",
             "scores": scores,
             "total": sum(scores.values()),
-            "e3_confirmed": fact.get("e3") == "confirmed",
+            "e3_confirmed": executed,
             "changed_functions": sorted(
                 {f"{row['file']}:{row['fn']}" for row in changed_hit}),
             "tie_key": [
