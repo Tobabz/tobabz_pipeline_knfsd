@@ -20,6 +20,8 @@ PYLAB
 )" || { echo "cannot read the lab definition: $LAB_JSON" >&2; exit 2; }
 S="ssh $K -p $LAB_SRV_SSH p@127.0.0.1"
 C="ssh $K -p $LAB_CLI_SSH p@127.0.0.1"
+srv() { $S "$@"; }
+. "$P/probes/grace_wait.sh"
 OUT=$P/evidence/gcov
 SRV=${SRV:-$LAB_SRV}
 IN_EXPORT=${IN_EXPORT:-$LAB_IN}
@@ -106,7 +108,8 @@ collect() {
 
 upload() {
   local n=0
-  for f in pa_probes.py rpclib.py raw4.py qa_probes.sh qa_v4ops.sh; do
+  for f in pa_probes.py rpclib.py raw4.py qa_probes.sh qa_v4ops.sh \
+           s0_scenarios.py qa_s0_scenarios.sh; do
     [ -f "$P/probes/$f" ] || { echo "  missing: probes/$f" >&2; return 1; }
     scp -q $K -P "$LAB_CLI_SSH" "$P/probes/$f" p@127.0.0.1:/tmp/ || return 1
     n=$((n+1))
@@ -179,6 +182,15 @@ run_set() {
   done
 }
 
+run_s0_scenarios() {
+  local v
+  for v in 1 3 4; do
+    run_set "S0-nlm$v" "cd /tmp && bash qa_s0_scenarios.sh $SRV $EXPORT nlm $v"
+  done
+  run_set S0-nfs3 "cd /tmp && bash qa_s0_scenarios.sh $SRV $EXPORT nfs3"
+  run_set S0-nfs4 "cd /tmp && bash qa_s0_scenarios.sh $SRV $EXPORT nfs4"
+}
+
 if [ "$MODE" = pre ] || [ "$MODE" = all ]; then
   echo "## pre-auth (outside the export $OUT_EXPORT, from a privileged port) - this has to run before mounting"
   echo "   ${REPEATS} repeats · ${DRAIN} s wait before collecting · ${QUIESCE} s settle between sets"
@@ -222,6 +234,16 @@ if [ "$MODE" = post ] || [ "$MODE" = all ]; then
   run_set QA-async "cd /tmp && EXPORT=$EXPORT bash qa_probes.sh $SRV async"
   run_set QA-6 "cd /tmp && EXPORT=$EXPORT bash qa_probes.sh '[$SRV6]' v6"
   run_set QA-pynfs "cd /tmp/pynfs/nfs4.1 && python3 testserver.py $SRV:$EXPORT --secure --maketree all"
+  run_s0_scenarios
+fi
+
+if [ "$MODE" = scenarios ]; then
+  echo "## additional default-profile remote-request scenarios"
+  preflight
+  write_hygiene
+  upload || die "could not upload the probe files"
+  grace_wait
+  run_s0_scenarios
 fi
 
 if [ "$MODE" = basefit ]; then

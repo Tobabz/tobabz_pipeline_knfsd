@@ -43,7 +43,7 @@ PRE = ["clean-PA-T", "clean-PA-H", "clean-PA-C", "clean-PA-N", "clean-PA-M",
 PREU = ["PA-U"]
 POST = ["QA-v4ops", "QA-raw4", "QA-v3", "QA-acl", "QA-nlm", "QA-v41", "QA-multi", "QA-async",
         "QA-pynfs",
-        "QA-6"]
+        "QA-6", "S0-nlm1", "S0-nlm3", "S0-nlm4", "S0-nfs3", "S0-nfs4"]
 V6_SETS = {"PA-6T", "PA-6H", "PA-6C", "PA-6N", "PA-6UDP", "QA-6"}
 
 ALL_SETS = PRE + PREU + POST

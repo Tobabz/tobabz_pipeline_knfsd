@@ -25,7 +25,7 @@ mkdir -p "$work" "$odir"
 } > "$work/AGENTS.md"
 schema="${SCHEMA:-$S2/schemas/gen.json}"
 STAGE="${STAGE:-s2_gen}"
-SRC_FOR_S2="${SRC_FOR_S2:-$S2/../0_Pipeline_Preparation/work/src/linux-7.4-rc4}"
+CODEX_SRC="${CODEX_SRC:-$S2/../0_Pipeline_Preparation/work/src/linux-7.4-rc4}"
 fail_log="$odir/failures.jsonl"
 one() {
   local p="$1" base out t rc err call=()
@@ -46,7 +46,7 @@ one() {
     t0=$(date +%s)
     call=(python3 "$ROOT_BIN/codex_call.py"
       --role "$STAGE" --model "$MODEL" --effort "$EFFORT" --work-dir "$work"
-      --add-dir "$SRC_FOR_S2"
+      --add-dir "$CODEX_SRC"
       --output-schema "$schema" --output "$out" --log "$odir/$base.log")
     [ -n "$CYBER" ] && call+=(--cyber "$CYBER")
     timeout "$TMO" "${call[@]}" < "$use"
@@ -129,7 +129,7 @@ one() {
   return 1
 }
 export -f one
-export odir work MODEL EFFORT CYBER schema S2 TRIES TMO fail_log STAGE SRC_FOR_S2
+export odir work MODEL EFFORT CYBER schema S2 TRIES TMO fail_log STAGE SRC_FOR_S2 CODEX_SRC
 export ROOT_BIN TOKENS
 mapfile -t prompts < <(ls "$pdir"/*.md 2>/dev/null | sort)
 echo "gen / $EFFORT / $MODEL - ${#prompts[@]} prompts, $PAR at a time"

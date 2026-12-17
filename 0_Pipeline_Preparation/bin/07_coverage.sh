@@ -5,6 +5,9 @@ exec "$WORK/venv/bin/python" -I - "$PREP" <<'PY'
 import json, sys, pathlib, collections
 
 PREP = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(PREP / "bin"))
+import scopelib
+
 G = PREP / "evidence" / "gcov"
 
 import json as _json
@@ -23,6 +26,7 @@ for f in _scope["files"]:
     _b = pathlib.PurePosixPath(f).name
     AREAS.append((f, _d, (_b,)))
     AREAS.append((f"{_d}/ the rest (collected incidentally, outside scope)", _d, ()))
+_scope_area_count = len(AREAS)
 _cdj = G / "_dirs.json"
 if _cdj.is_file():
     _known = {a[1] for a in AREAS}
@@ -33,6 +37,14 @@ if _cdj.is_file():
             _known.add(_dd2)
 
 def area_of(d, src):
+    path = f"{d}/{src}" if d else src
+    if scopelib.ok(PREP, path):
+        for name, dirpat, pats in AREAS[:_scope_area_count]:
+            if d == dirpat and (not pats or src.startswith(pats)):
+                return name
+        for name, dirpat, pats in AREAS[:_scope_area_count]:
+            if d.startswith(dirpat.rstrip("/") + "/") and not pats:
+                return name
     for name, dirpat, pats in AREAS:
         if d == dirpat and (not pats or src.startswith(pats)):
             return name
