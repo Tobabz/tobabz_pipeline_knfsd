@@ -124,9 +124,11 @@ other stages keep calling. `langorch.runner` appends one row per attempt to
 `runs/<round>/tokens.jsonl` (the input/output split comes from the LangChain
 response; `bin/tokens.py` is kept for logs from older codex runs).
 
-**Parallelism.** `PAR` sets how many LLM calls run at once (S1 and S2; it is
-the LangGraph graph's `max_concurrency`).
-S3 is serial, because it owns the gcov lab. S4 runs one **lane per kernel**
+**Parallelism.** `PAR` is the per-fan-out limit (the LangGraph graph's
+`max_concurrency`). In S1 `run_s1.sh` starts all hunter lens processes at once
+(`AGENTS`: memory/lifetime/concurrency), each a LangGraph fan-out capped at
+`PAR`, so up to |AGENTS|×PAR calls run concurrently; S2 is one fan-out capped
+at `PAR`. S3 is serial, because it owns the gcov lab. S4 runs one **lane per kernel**
 (`run_lanes()`), and inside a lane the pairs run one after another;
 `S4_SERIAL=1` runs the lanes one after another instead of concurrently.
 

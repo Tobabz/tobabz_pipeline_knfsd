@@ -106,10 +106,18 @@ if [ -n "${S1_REUSE_HUNT_FROM:-}" ] && [ -n "${S1_REUSE_BUNDLES:-}" ]; then
   done
 fi
 
-say "5. running stage 2 (xhigh x ${#AG[@]} kinds)"
+say "5. running stage 2 (xhigh x ${#AG[@]} kinds, in parallel)"
+# Every lens is its own LangGraph fan-out; start all of them at once so the
+# lenses run in parallel.  Each lens is capped at PAR (max_concurrency), so S1
+# can have up to ${#AG[@]} x PAR hunt calls in flight.
+_hpids=()
 for a in "${AG[@]}"; do
   LABEL="$label" PAR="$PAR" bash "$S1/bin/run_codex.sh" \
-    hunt "$BDIR" "$HDIR/$a" "$a" || true
+    hunt "$BDIR" "$HDIR/$a" "$a" &
+  _hpids+=("$!")
+done
+for _p in "${_hpids[@]}"; do
+  wait "$_p" || true
 done
 
 say "5b. stage-2 coverage - is there a result for every bundle x agent"

@@ -64,10 +64,12 @@ All LLM calls go through the `langorch/` package at the repo root:
   checkpointer in the runtime state directory (`LANGORCH_STATE_DIR`, else
   `<RUNS_DIR or runs>/.langgraph/`), never in `<out_dir>` (round output dirs
   are hash-frozen into `closed.json`). `PAR` maps to the graph's
-  `max_concurrency`. `run_graph.py` puts the round stages (S1 -> S4 -> diag ->
-  rederive) in a LangGraph graph as well and reuses the `run.py` stage
-  functions, so resume (`round.json`), `RESULT.md` and `closed.json` behave
-  the same as with `run.py`.
+  `max_concurrency`. S1 starts every hunter lens at once (`AGENTS`), each as
+  its own LangGraph fan-out capped at `PAR`, so up to `|AGENTS| x PAR` hunt
+  calls run concurrently; S2 is one fan-out capped at `PAR`. `run_graph.py`
+  puts the round stages (S1 -> S4 -> diag -> rederive) in a LangGraph graph as
+  well and reuses the `run.py` stage functions, so resume (`round.json`),
+  `RESULT.md` and `closed.json` behave the same as with `run.py`.
 - The two old shell entry points are thin shims into the package and keep
   their names and arguments: `1_.../bin/run_codex.sh` -> `python -m langorch
   codex ...`, `2_.../bin/run_gen.sh` -> `python -m langorch gen ...`. The
