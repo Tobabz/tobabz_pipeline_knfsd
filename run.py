@@ -1501,9 +1501,13 @@ def write_result(rd):
                 _a["tok"] += _t
             else:
                 _a["unknown"] += 1
+        _has_split = any(isinstance(r.get("input_tokens"), int) for r in _tok)
+        _split_note = ("the input/output split comes from the LangChain response"
+                       if _has_split else
+                       "the provider gave no input/output split, so the split is `null`")
         L += ["## The token ledger", "",
               "`tokens.jsonl` - one row per LLM call. **A failed call is written too** "
-              "(it spends tokens). codex gives only the total, so the input/output split is `null`.",
+              "(it spends tokens). " + _split_note + ".",
               "",
               "| stage | calls | answered | total tokens | total unknown | model | effort |",
               "|---|---:|---:|---:|---:|---|---|"]

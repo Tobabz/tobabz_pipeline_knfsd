@@ -113,17 +113,19 @@ runs/<round>/RESULT.md       the round's own report, generated from the files
    output has changed, so a `RESULT.md` cannot mix two points in time.
    `run.py --check` runs that comparison over all closed rounds.
 
-**The LLM gate.** Every codex call - S1's triage and hunt, S2's generation,
+**The LLM gate.** Every LLM call - S1's triage and hunt, S2's generation,
 S3's feedback, the control call, the relocation call - goes through
 `bin/llm_gate.py`. There is **one gate per round**: `check` before a call
 (it refuses if the round is halted), `note` after it (it counts the result
 and can close the gate), `halt` to close it by hand, and `open`, `budget`, `status` and `path` to
 re-open it, read the budget, show the state and name the file. One stage
 hitting a provider limit therefore stops the round rather than letting the
-other stages keep calling. `bin/tokens.py` appends the usage of each call to
-`runs/<round>/tokens.jsonl`.
+other stages keep calling. `langorch.runner` appends one row per attempt to
+`runs/<round>/tokens.jsonl` (the input/output split comes from the LangChain
+response; `bin/tokens.py` is kept for logs from older codex runs).
 
-**Parallelism.** `PAR` sets how many codex calls run at once (S1 and S2).
+**Parallelism.** `PAR` sets how many LLM calls run at once (S1 and S2; it is
+the LangGraph graph's `max_concurrency`).
 S3 is serial, because it owns the gcov lab. S4 runs one **lane per kernel**
 (`run_lanes()`), and inside a lane the pairs run one after another;
 `S4_SERIAL=1` runs the lanes one after another instead of concurrently.
@@ -135,6 +137,31 @@ host memory at once. Before a lane starts, `lab_fit()` compares the
 declared size of each lab (`lab_mb()`) against what is left of
 `host_mb()` - `MemTotal` from `/proc/meminfo` - minus `HOST_RESERVE_MB`, and a lane that
 finishes brings its lab down so the next one has room.
+
+### The LLM runtime: `langorch/`, LangGraph, LangSmith
+
+The two files that used to hold the call loop as bash are now thin shims into
+the `langorch/` package: `1_/bin/run_codex.sh` execs `python -m langorch
+codex ...`, `2_/bin/run_gen.sh` execs `python -m langorch gen ...`. Their
+arguments, environment and on-disk outputs are unchanged.
+
+| file | role |
+|---|---|
+| `langorch/llm.py` | LangChain `ChatOpenAI` over an OpenAI-compatible endpoint. S2 (and S1 without a kernel tree): `with_structured_output(method="json_schema", include_raw=True)` against the existing `schemas/*.json`. S1 with `KERNEL_SRC` present: a LangChain `create_agent` loop with the read-only kernel lookup tools (`read_kernel_file`, `grep_kernel`, `list_kernel_dir`, confined to the tree) and `ToolStrategy(schema)` for the answer - the counterpart of `codex exec --add-dir $SRCDIR`. Token usage is summed over the agent's AI messages; lookup counts are logged. Failure classification from LangChain/OpenAI exceptions into the gate's kinds (`cyber_policy` -> `cyber_filter`) |
+| `langorch/runner.py` | one prompt: message construction, timeout, retries, trim/effort ladder (S2), gate check/note, `tokens.jsonl`, `failures.jsonl`, `.calls`, `.stop`, `HALT.json`, `call/<base>.json`, `<base>.log`, atomic `<base>.json` write |
+| `langorch/graph.py` | LangGraph `StateGraph`: `plan` -> `Send` per pending prompt -> `call_one` -> `reduce`; compiled with `AsyncSqliteSaver` under `<out_dir>/.langgraph/prompts.sqlite3`, `max_concurrency=PAR` |
+| `langorch/app.py` | the S1 role runner and the S2 runner: system-prompt composition, `stamp_run.py`, preflight and `PREFLIGHT_CMD`, HALT files, exit codes |
+| `langorch/cli.py` | `python -m langorch codex|gen|tracing-status` |
+| `langorch/tracing.py` | opt-in LangSmith: `LANGSMITH_TRACING` + `LANGSMITH_API_KEY` gate, `call_config()` run names/tags/metadata, `ltrace()` spans for non-model steps |
+| `run_graph.py` | round-level LangGraph state graph wrapping the `run.py` stage functions (`prepare -> s1 -> s2 -> s3 -> s4 -> diag -> rederive -> finish_ok`, failing step -> `finish_fail`); same resume, `RESULT.md` and `closed.json` rules, checkpointer under `runs/.langgraph/rounds.sqlite3` |
+
+Resume still keys on the answer files: `plan` filters out prompts whose
+`<base>.json` already parses as a JSON object. The hidden `.langgraph/`
+directory does not match the `*.json`/`*.md` scans of the verifiers.
+Tracing is off - and no export is attempted - unless both a tracing flag and
+an API key are set. The codex CLI is no longer on the call path; `CYBER` is
+still accepted but the codex-only `--cyber-access-program` request field
+(`access_programs`) is not sent by the LangChain client.
 
 ---
 
@@ -215,7 +242,7 @@ concurrency`).
 2. `bundle.py triage-prompts` - one prompt per file (or per chunk, split at
    function boundaries), with the source numbered line by line and the S0
    facts for every function in range.
-3. **triage call** (`bin/run_codex.sh`): `prompts/triage.md` +
+3. **triage call** (`bin/run_codex.sh`, shim to `langorch codex`): `prompts/triage.md` +
    `agents/triage/AGENTS.md`, answer checked against `schemas/triage.json`,
    then `verify.py triage`.
 4. `bundle.py build` - turns the hypotheses into bundles: the code ranges to
@@ -276,7 +303,7 @@ kernel's own `xdrgen`), the role table `xdr/field_roles.json`, and
    lab's facts, the fields of the procedures involved with their roles and
    bounds, the response fields an assertion may use, the available oracle
    kinds, the slab caches and fault-injection points the lab actually has.
-3. **generation call** (`bin/run_gen.sh`): `agents/gen/AGENTS.md` +
+3. **generation call** (`bin/run_gen.sh`, shim to `langorch gen`): `agents/gen/AGENTS.md` +
    `schemas/gen.json`. A preflight static check runs on the first answer
    before the rest are started.
 4. `bin/build_harness.py` + `bin/seed.py` assemble the harness and the seed
@@ -496,7 +523,7 @@ Paths are relative to the repository root. `0_` is
 |---|---|
 | `1_/bin/run_s1.sh` | the stage driver: prompts, calls, checks, pool |
 | `1_/bin/bundle.py` | writes the triage prompts and assembles the bundles (code, calls, structs, contracts, facts) |
-| `1_/bin/run_codex.sh` | one codex call per prompt, with retries and the gate |
+| `1_/bin/run_codex.sh` | thin shim -> `python -m langorch codex` (`langorch/`: LangChain + LangGraph call loop, retries, gate) |
 | `1_/bin/run_hunters.sh` | runs the lenses over the bundles |
 | `1_/bin/verify.py` | the output checks a machine can decide (triage, bundles, hunt, pool, reuse) |
 | `1_/bin/pool.py` | the candidate pool: ingest, the four machine verdicts, fold, export, relocate |
@@ -517,7 +544,7 @@ Paths are relative to the repository root. `0_` is
 
 | file | role |
 |---|---|
-| `2_/bin/run_gen.sh` | the generation call, with the preflight check and the gate |
+| `2_/bin/run_gen.sh` | thin shim -> `python -m langorch gen` (LangChain + LangGraph generation call, preflight, gate) |
 | `2_/bin/gen_prompts.py` | writes the per-candidate prompt (record, lab facts, field tables, oracle kinds) |
 | `2_/bin/build_harness.py` | assembles the harness from the answer and injects the oracle |
 | `2_/bin/seed.py` | the seed values, the role table and the static checks |

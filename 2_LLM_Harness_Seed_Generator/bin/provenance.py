@@ -26,6 +26,19 @@ BUILDER_PARTS = (
     "bin/assert_oracle.py",
 )
 
+# The LangChain/LangGraph runtime behind the run_gen.sh shim makes the call.
+LANGORCH_PARTS = (
+    "langorch/__init__.py",
+    "langorch/__main__.py",
+    "langorch/app.py",
+    "langorch/cli.py",
+    "langorch/config.py",
+    "langorch/graph.py",
+    "langorch/llm.py",
+    "langorch/runner.py",
+    "langorch/tracing.py",
+)
+
 TABLE_DIR = "out/xdr"
 LAB_PARTS = ("0_Pipeline_Preparation/lab.json",)
 
@@ -40,7 +53,10 @@ def _h(paths, base):
 
 
 def builder_id():
-    return _h(BUILDER_PARTS, S2)
+    g = hashlib.sha256()
+    g.update(_h(BUILDER_PARTS, S2).encode())
+    g.update(_h(LANGORCH_PARTS, ROOT).encode())
+    return "sha256:" + g.hexdigest()[:16]
 
 
 def s2_answer(answer):

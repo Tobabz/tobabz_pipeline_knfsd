@@ -11,6 +11,7 @@ stage's files, so a round can be stopped and resumed.
 | S0 | Attack-surface map: CodeQL call graph + gcov reach measured from live traffic | `0_Pipeline_Preparation/bin/01_config.sh` … `10_evidence.sh` |
 | S1 | LLM triage + hunter agents propose candidate defects over the map; a pool merges and machine-checks them | `1_LLM_With_Static_Analyzer/bin/run_s1.sh` |
 | S2 | LLM writes a harness and seed per candidate, with an oracle (assert, probe, log, leak, inject) | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
+| S1-S4 | one round of the four stages as a LangGraph state graph (`run.py` is the plain-loop equivalent) | `run_graph.py` |
 | S3 | Runs each harness on a gcov kernel; keeps it only if it reaches the target | `3_LLM_Product_Testing/bin/gate.sh` |
 | S4 | Mutates seeds on KASAN / KCSAN / KMSAN kernels, judges reports, confirms them | `4_Targeted_Fuzzing/bin/fuzz.sh` |
 
@@ -24,19 +25,87 @@ ready-made S0 map is included, so you can start at S1.
 - Kernel source at `0_Pipeline_Preparation/work/src/linux-7.3.1`, or set `KERNEL_SRC`
 - Ubuntu cloud image at `0_Pipeline_Preparation/work/vm/resolute-cloudimg.img`
 - CodeQL CLI 2.27.x at `0_Pipeline_Preparation/work/codeql/codeql/codeql` (only to rebuild S0)
-- `codex` CLI on `PATH`, logged in (all LLM calls go through it)
+- Python 3.12 with the LangChain runtime from `requirements-langchain.txt` (LangChain + LangGraph + LangSmith; LLM calls no longer go through the `codex` CLI)
 
 ## Setup
 
 ```sh
 cd 0_Pipeline_Preparation
-python3 -m venv work/venv && work/venv/bin/pip install lark interegular
+python3 -m venv work/venv && work/venv/bin/pip install lark interegular -r ../requirements-langchain.txt
+work/venv/bin/pip install pytest                    # only for the test suite
 (cd ql && codeql pack install)                      # only to rebuild S0
 ssh-keygen -t ed25519 -N '' -f work/vm/lab_key      # host -> guest key
 export LAB_SSH_PUBKEY=$PWD/work/vm/lab_key.pub
-export MODEL=<codex model>                          # required, no default
+export MODEL=<model>                                 # required, no default (e.g. gpt-6.3-astra)
 cd .. && 2_LLM_Harness_Seed_Generator/bin/gen_tables.sh   # wire-format tables
 ```
+
+### LLM runtime (LangChain, LangGraph, LangSmith)
+
+All LLM calls go through the `langorch/` package at the repo root:
+
+- **LangChain** - `ChatOpenAI` over an OpenAI-compatible endpoint, with
+  structured output constrained by the existing JSON schemas
+  (`with_structured_output(method="json_schema")` for S2 generation, and the
+  same schema through `ToolStrategy` in the S1 tool-calling agent).
+- The S1 role prompts describe a read-only lookup tool over the kernel source
+  tree (the old wrapper granted that with `codex exec --add-dir $SRCDIR`).
+  The S1 call is therefore a LangChain `create_agent` loop with three read-only
+  tools, confined to `KERNEL_SRC` (default
+  `0_Pipeline_Preparation/work/src/linux-7.3.1`): `read_kernel_file`
+  (numbered `NNNN| ` lines), `grep_kernel` (`grep -rInE`) and
+  `list_kernel_dir`. Lookup counts are logged per attempt in `<base>.log`
+  (`lookups read_kernel_file=1 ...`). If the tree is not present the call
+  falls back to a single structured call without tools (a warning is printed).
+  There is no shell and nothing can be written or executed.
+- **LangGraph** - the per-prompt call fan-out is a `StateGraph` map-reduce
+  (`Send` per pending prompt, then a reducer) compiled with an async SQLite
+  checkpointer under `<out_dir>/.langgraph/`. `PAR` maps to the graph's
+  `max_concurrency`. `run_graph.py` puts the round stages (S1 -> S4 -> diag ->
+  rederive) in a LangGraph graph as well and reuses the `run.py` stage
+  functions, so resume (`round.json`), `RESULT.md` and `closed.json` behave
+  the same as with `run.py`.
+- The two old shell entry points are thin shims into the package and keep
+  their names and arguments: `1_.../bin/run_codex.sh` -> `python -m langorch
+  codex ...`, `2_.../bin/run_gen.sh` -> `python -m langorch gen ...`. The
+  shims pick `$LANG_PYTHON` (or `$PYTHON`), else `0_Pipeline_Preparation/work/venv/bin/python`,
+  else `python3`.
+- The on-disk contracts stay as before: `run.json`/provenance stamps,
+  `tokens.jsonl` (now with the input/output token split), `failures.jsonl`,
+  `.calls`, `.stop`, `HALT.json`, `call/<base>.json`, `<base>.log`, and the
+  LLM gate (`bin/llm_gate.py`). Failure kinds keep their names
+  (`cyber_filter`, `usage_limit`, `auth`, `connection`, `timeout`,
+  `bad_json`, `other`) and are classified from LangChain/OpenAI exceptions
+  (an upstream `cyber_policy` response is recorded as `cyber_filter`).
+- `bin/run_s1.sh`, `run.py`, `gate.sh`, `bin/rederive.py` need no change.
+- `python -m langorch tracing-status` prints whether LangSmith is on.
+
+**Endpoint.** `OPENAI_BASE_URL` / `OPENAI_API_KEY` choose the OpenAI-compatible
+endpoint. When neither is set, the client falls back to the local gateway
+`http://127.0.0.1:10100/v1` with the dummy key `local` (the gateway the codex
+CLI was configured against accepts any bearer token). `LANGORCH_BASE_URL`
+overrides both. Chat Completions vs the Responses API can be chosen with
+`LANGORCH_USE_RESPONSES_API=0|1` (default `1`; both were verified against the
+gateway). `CYBER` is still accepted but has no effect: the codex-only
+`--cyber-access-program` request field (`access_programs`) is not sent by the
+LangChain client, so a round that needs that program has to run through the
+codex CLI or a gateway/account where the request is admitted without it.
+
+**LangSmith tracing** is opt-in and off unless both a flag and a key are set:
+
+```sh
+export LANGSMITH_TRACING=true
+export LANGSMITH_API_KEY=<your key>
+export LANGSMITH_PROJECT=tobabz-knfsd          # optional, this is the default
+# export LANGSMITH_ENDPOINT=...               # optional, for a self-hosted instance
+python -m langorch tracing-status
+```
+
+When enabled, model calls are traced by LangChain and non-model steps
+(graph nodes, prompt spans) use `langsmith.trace`; run names, tags and
+metadata carry the stage, role, agent/lens, prompt name, model, effort and
+attempt outcome, never credentials. Without a key no trace export is
+attempted.
 
 ## Build the labs
 
@@ -113,6 +182,9 @@ python3 run.py --check                                       # check closed roun
 ```
 
 `run.py` is restartable: the same command continues an interrupted round.
+`python run_graph.py` takes the same environment and drives the same stage
+functions through a LangGraph state graph, with the same resume and
+`--check` behaviour.
 
 Confirm reported pairs (no traffic, control, harness alone, trigger):
 
@@ -133,8 +205,11 @@ and re-asking S1 when a candidate's location is wrong (`1_LLM_With_Static_Analyz
 | `0_Pipeline_Preparation/lab.json` | lab guests, ports, memory, kernels and the oracles each carries |
 | `0_Pipeline_Preparation/config/gcov.config` | kernel config the labs are built from |
 | `KERNEL_SRC` | kernel tree path |
-| `MODEL`, `EFFORT`, `TMO`, `TRIES` | codex settings (`MODEL` is required) |
-| `CYBER` | optional; passed to codex only if set |
+| `MODEL`, `EFFORT`, `TMO`, `TRIES` | LLM settings (`MODEL` is required; `EFFORT` overrides the S2 generation effort, S1 role efforts are fixed in `langorch/config.py`) |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY` | OpenAI-compatible endpoint and key (defaults: local gateway `http://127.0.0.1:10100/v1`, dummy key `local`) |
+| `LANG_PYTHON` | interpreter for the `langorch` shims (else repo venv python, else `python3`) |
+| `CYBER` | accepted for compatibility; the codex-only `--cyber-access-program` flag is no longer passed |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | opt-in LangSmith tracing (off without a key) |
 | `SELECT`, `SELECT_ALL`, `AGENTS` | S1 file prefixes, whole scope, hunter lenses (`memory lifetime concurrency`) |
 | `PAR`, `S4_LIMIT`, `S4_BUDGET_MIN`, `RUNS_DIR` | round parallelism, S4 limits, round directory |
 | `GCOV_PREFIX` | gcov path under debugfs, if not derived from `work/build/gcov` |

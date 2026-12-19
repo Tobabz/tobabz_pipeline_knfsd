@@ -24,6 +24,21 @@ BUILDER_PARTS = (
     "agents/concurrency/AGENTS.md",
 )
 
+# The LangChain/LangGraph runtime behind the run_codex.sh shim decides how a
+# call is made just as much as the shim does, so it is part of the builder id.
+LANGORCH_PARTS = (
+    "langorch/__init__.py",
+    "langorch/__main__.py",
+    "langorch/app.py",
+    "langorch/cli.py",
+    "langorch/config.py",
+    "langorch/graph.py",
+    "langorch/llm.py",
+    "langorch/runner.py",
+    "langorch/tracing.py",
+)
+ROOT = S1.parent
+
 TOOLS_PARTS = (
     "bin/cite.py",
     "bin/pool.py",
@@ -56,7 +71,10 @@ def _h(paths, base):
 
 
 def builder_id():
-    return _h(BUILDER_PARTS, S1)
+    g = hashlib.sha256()
+    g.update(_h(BUILDER_PARTS, S1).encode())
+    g.update(_h(LANGORCH_PARTS, ROOT).encode())
+    return "sha256:" + g.hexdigest()[:16]
 
 
 def tools_version():
@@ -156,7 +174,7 @@ if __name__ == "__main__":
             ok, why = admit(d)
             print(f"{'allowed' if ok else 'refused'}  {d}\n        {why}")
     else:
-        print(f"builder       {builder_id()}   ({len(BUILDER_PARTS)} files that decide the model call, blocking)")
+        print(f"builder       {builder_id()}   ({len(BUILDER_PARTS) + len(LANGORCH_PARTS)} files that decide the model call, blocking)")
         print(f"tools_version {tools_version()}   (verdict and check "
               f"files: S1 {len(TOOLS_PARTS)} + S0 {len(S0_TOOLS_PARTS)}, recorded only)")
         print(f"map_version   {map_version()}   (the S0 output, blocking)")
