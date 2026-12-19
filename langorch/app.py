@@ -38,11 +38,20 @@ def _top_json_count(odir: pathlib.Path, exclude: tuple[str, ...]) -> int:
 
 
 def _run_preflight_cmd(cmd: str, out_json: pathlib.Path) -> int:
-    line = f"{cmd} {shlex.quote(str(out_json))}"
+    """Run `$PREFLIGHT_CMD "$answer"` without a shell (the old expansion
+    word-split the variable; operators inside it were not interpreted)."""
     try:
-        return subprocess.run(["bash", "-c", line]).returncode
-    except FileNotFoundError:
-        return subprocess.run(["sh", "-c", line]).returncode
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        print(f"cannot parse PREFLIGHT_CMD: {e}", file=sys.stderr)
+        return 2
+    if not argv:
+        return 0
+    try:
+        return subprocess.run(argv + [str(out_json)]).returncode
+    except OSError as e:
+        print(f"cannot run PREFLIGHT_CMD ({argv[0]}): {e}", file=sys.stderr)
+        return 127
 
 
 def _backend(backend):
@@ -112,8 +121,13 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
     par = C.int_env("PAR", 4)
     tokens_path = pathlib.Path(os.environ.get("TOKENS") or (odir / "tokens.jsonl"))
     label = os.environ.get("LABEL") or "experiment"
-    cyber = os.environ.get("CYBER") or ""  # accepted for compatibility; codex-CLI-only
-    preflight = C.env_flag("PREFLIGHT", True)
+    _cyber_env = os.environ.get("CYBER") or ""
+    cyber = ""  # not sent by the LangChain client; run.json records it as unused
+    if _cyber_env:
+        print("warning: CYBER is set but the LangChain runtime does not send "
+              "the codex-only --cyber-access-program field (access_programs) - "
+              "ignoring it", file=sys.stderr)
+    preflight = C.preflight_enabled()
     preflight_cmd = os.environ.get("PREFLIGHT_CMD") or None
     limit = int(limit or 0)
     if sleep_scale is None:
@@ -135,8 +149,15 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
     kpath = kpath.resolve()
     tools_root = str(kpath) if kpath.is_dir() else None
     if tools_root is None:
-        print(f"warning: the kernel source tree ({kpath}) is not there - the "
-              f"read-only lookup tools are off for this run", file=sys.stderr)
+        if not C.env_flag("LANGORCH_ALLOW_NO_KERNEL", False):
+            print(f"the kernel source tree ({kpath}) is not there - the S1 role "
+                  f"instructions need the read-only lookup tools. Set KERNEL_SRC to "
+                  f"the kernel tree, or LANGORCH_ALLOW_NO_KERNEL=1 to run single "
+                  f"calls without tools on purpose", file=sys.stderr)
+            return 1
+        print(f"warning: the kernel source tree ({kpath}) is not there - running "
+              f"without the read-only lookup tools (LANGORCH_ALLOW_NO_KERNEL=1)",
+              file=sys.stderr)
 
     schema_path = C.S1 / "schemas" / f"{role}.json"
     try:
@@ -150,7 +171,8 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
         print(f"cannot compose the agent instructions: {e}", file=sys.stderr)
         return 1
 
-    # provenance stamp (same arguments as the shell wrapper passed)
+    # provenance stamp (same arguments as the shell wrapper passed; `cyber` is
+    # empty because the LangChain client has no access_programs field)
     stamp = [_python(), str(C.S1 / "bin" / "stamp_run.py"),
              "--out", str(odir), "--stage", role, "--label", label,
              "--in-dir", str(pdir), "--model", model, "--effort", effort,
@@ -220,7 +242,7 @@ async def run_gen(pdir, odir, *, backend=None,
     par = C.int_env("PAR", 4)
     tries = C.int_env("TRIES", 3)
     tmo_raw, tmo_s = C.parse_tmo(os.environ.get("TMO"), "30m")
-    preflight = C.env_flag("PREFLIGHT", True)
+    preflight = C.preflight_enabled()
     preflight_cmd = os.environ.get("PREFLIGHT_CMD") or None
     if sleep_scale is None:
         sleep_scale = C.float_env("LANGORCH_SLEEP_SCALE", 1.0)

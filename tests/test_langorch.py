@@ -23,6 +23,14 @@ from langorch import runner as R
 from langorch import tracing as T
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _langorch_state_dir(tmp_path, monkeypatch):
+    """Keep LangGraph checkpointer databases out of the repo during tests."""
+    monkeypatch.setenv("LANGORCH_STATE_DIR", str(tmp_path / "_langgraph_state"))
+
+
 SIMPLE_SCHEMA = {
     "title": "test_out",
     "type": "object",
@@ -110,7 +118,7 @@ def test_fanout_runs_prompts_with_par_bound_and_ledger(tmp_path):
 
     async def handler(be, base, text, attempt):
         await asyncio.sleep(0.05)
-        return ok_envelope({"ok": True, "n": base})
+        return ok_envelope({"ok": True})
 
     be = FakeBackend(handler)
     results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
@@ -119,8 +127,7 @@ def test_fanout_runs_prompts_with_par_bound_and_ledger(tmp_path):
     assert len(be.calls) == 4
     assert be.peak == 2, f"max_concurrency should cap at PAR=2, saw {be.peak}"
     for i in range(4):
-        assert json.loads((cfg.odir / f"p{i}.json").read_text()) == {
-            "ok": True, "n": f"p{i}"}
+        assert json.loads((cfg.odir / f"p{i}.json").read_text()) == {"ok": True}
     rows = jsonl(cfg.odir / "tokens.jsonl")
     assert len(rows) == 4
     for r in rows:
@@ -128,7 +135,11 @@ def test_fanout_runs_prompts_with_par_bound_and_ledger(tmp_path):
         assert r["total_tokens"] == 8 and r["input_tokens"] == 5
         assert r["output_tokens"] == 3 and r["model"] == "fake-model"
     assert len((cfg.odir / ".calls").read_text().splitlines()) == 4
-    assert (cfg.odir / ".langgraph" / "prompts.sqlite3").is_file()
+    # the checkpointer database is in the runtime state dir, not in the output
+    # directory that closed.json hashes
+    assert G.checkpoint_path(cfg.odir).is_file()
+    assert str(G.checkpoint_path(cfg.odir)).startswith(os.environ["LANGORCH_STATE_DIR"])
+    assert not (cfg.odir / ".langgraph").exists()
     c = json.loads((cfg.odir / "call" / "p0.json").read_text())
     assert c == {"effort": "medium", "try": 1, "seconds": c["seconds"],
                  "prompt_bytes": len("task 0\n"), "trimmed": 0,
@@ -201,6 +212,91 @@ def test_gate_refuses_calls_when_halt_file_present(tmp_path):
     assert not (cfg.odir / "p0.json").exists()
 
 
+def test_s2_timeout_without_removable_section_still_walks_the_effort_ladder(tmp_path):
+    cfg = make_cfg(tmp_path, features="s2", n_prompts=1,
+                   prompt_text="a prompt with no trim sections at all\ndo the task\n",
+                   tries=3, par=1, effort="xhigh")
+    be = FakeBackend(lambda b, base, text, attempt: TimeoutError("timed out"))
+    results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
+    assert results[0]["ok"] is False
+    assert [c["effort"] for c in be.calls] == ["xhigh", "xhigh", "high"]
+    # nothing could be stripped, so every try got the same prompt text
+    assert len({c["user"] for c in be.calls}) == 1
+    assert (cfg.odir / "p0.timeout_exhausted").is_file()
+
+
+def test_schema_violation_is_bad_json_not_a_successful_answer(tmp_path):
+    cfg = make_cfg(tmp_path, features="s2", n_prompts=1, tries=1, par=1)
+    be = FakeBackend(lambda b, base, text, attempt: ok_envelope({"ok": "yes"}))
+    results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
+    assert results[0]["ok"] is False and results[0]["kind"] == "bad_json"
+    assert not (cfg.odir / "p0.json").exists()
+    fails = jsonl(cfg.odir / "failures.jsonl")
+    assert fails[0]["kind"] == "bad_json"
+    assert "does not satisfy the schema" in fails[0]["error"]
+    rows = jsonl(cfg.odir / "tokens.jsonl")
+    assert rows[0]["ok"] is False
+    ledger = jsonl(cfg.odir / "llm_gate.jsonl")
+    assert ledger[0]["rc"] == "bad_json"
+    assert not (cfg.odir / "LLM_HALT.json").exists()
+
+
+def test_malformed_answer_prose_is_bad_json_not_usage_limit_or_halt(tmp_path):
+    cfg = make_cfg(tmp_path, features="s1", n_prompts=1, tries=1, par=1)
+    raw = AIMessage(content='{"ok": false, "note": "billing timeout connection"}')
+
+    def handler(be, base, text, attempt):
+        return {"raw": raw, "parsed": None, "parsing_error": ValueError("bad json")}
+
+    be = FakeBackend(handler)
+    results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
+    assert results[0]["ok"] is False and results[0]["kind"] == "bad_json"
+    assert jsonl(cfg.odir / "failures.jsonl")[0]["kind"] == "bad_json"
+    assert not (cfg.odir / ".stop").exists()
+    assert not (cfg.odir / "LLM_HALT.json").exists()
+    assert not (cfg.odir / "HALT.json").exists()
+
+
+def test_explicit_refusal_blocks_and_content_policy_code_are_cyber_filter(tmp_path):
+    cfg = make_cfg(tmp_path, features="s1", n_prompts=1, tries=1, par=1)
+    raw = AIMessage(content=[{"type": "refusal", "refusal": "I cannot help with that"}])
+
+    def handler(be, base, text, attempt):
+        return {"raw": raw, "parsed": None,
+                "parsing_error": ValueError("no structured response")}
+
+    be = FakeBackend(handler)
+    results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
+    assert results[0]["kind"] == "cyber_filter"
+    assert jsonl(cfg.odir / "failures.jsonl")[0]["kind"] == "cyber_filter"
+    assert L.classify_text("error: content_policy_violation")[0] == "cyber_filter"
+
+
+def test_provider_timeout_is_a_connection_problem_not_a_local_tmo_cut(tmp_path):
+    class APITimeoutError(Exception):
+        pass
+
+    assert L.classify_exception(APITimeoutError("Request timed out."))[0] == "connection"
+    assert L.classify_exception(TimeoutError("x"))[0] == "connection"
+    cfg = make_cfg(tmp_path, features="s2", n_prompts=1, tries=2, par=1, effort="xhigh",
+                   prompt_text="keep every section\n")
+    calls = []
+
+    def handler(be, base, text, attempt):
+        calls.append(text)
+        if attempt == 1:
+            return APITimeoutError("Request timed out.")
+        return ok_envelope({"ok": True})
+
+    be = FakeBackend(handler)
+    results = asyncio.run(G.run_fanout(cfg, be, jobs_of(cfg)))
+    assert results[0]["ok"] is True
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert not (cfg.odir / "p0.trim.md").exists()
+    assert not (cfg.odir / "p0.timeout_exhausted").exists()
+    assert jsonl(cfg.odir / "failures.jsonl")[0]["kind"] == "connection"
+
+
 def test_s2_timeout_trims_then_lowers_effort_and_marks_exhausted(tmp_path):
     prompt = ("preamble\n<!--trim 1-->\n## optional context\n"
               "many junk words here\n## task\ndo the task\n")
@@ -240,6 +336,22 @@ def test_failure_classification_of_provider_errors():
     assert L.classify_exception(ConnectionError("Connection reset by peer"))[0] == "connection"
     assert L.classify_exception(RuntimeError("something odd"))[0] == "other"
     assert L.classify_text("flagged for possible cybersecurity risk")[0] == "cyber_filter"
+    assert L.classify_text("error: content_policy_violation")[0] == "cyber_filter"
+    assert L.classify_text("error: cyber_policy")[0] == "cyber_filter"
+
+
+def test_preflight_and_tmo_environment_semantics(monkeypatch):
+    monkeypatch.delenv("PREFLIGHT", raising=False)
+    assert C.preflight_enabled() is True
+    monkeypatch.setenv("PREFLIGHT", "")
+    assert C.preflight_enabled() is True      # ${PREFLIGHT:-1} = 1
+    monkeypatch.setenv("PREFLIGHT", "0")
+    assert C.preflight_enabled() is False
+    monkeypatch.setenv("PREFLIGHT", "true")
+    assert C.preflight_enabled() is False     # only exact "1" enabled it
+    assert C.parse_tmo("1d")[1] == 86400.0
+    assert C.parse_tmo("0")[1] == 0.0
+    assert C.parse_tmo("inf")[1] == 0.0
 
 
 # --------------------------------------------------------------------------
@@ -277,27 +389,33 @@ def test_langsmith_enabled_when_flag_and_key(monkeypatch):
 # --------------------------------------------------------------------------
 # app entries (real preflight/stamp/prompt-composition code, fake model)
 
-def test_s1_entry_preflight_stamp_and_agents(tmp_path, monkeypatch):
+def test_s1_entry_preflight_stamp_and_agents(tmp_path, monkeypatch, capsys):
     pdir = tmp_path / "prompts"
     odir = tmp_path / "out"
     pdir.mkdir()
     for i in range(2):
         (pdir / f"p{i}.md").write_text(f"task {i}\n")
+    kroot = tmp_path / "linux-9"
+    kroot.mkdir()
     monkeypatch.setenv("MODEL", "fake-model")
+    monkeypatch.setenv("KERNEL_SRC", str(kroot))
     monkeypatch.setenv("PREFLIGHT", "1")
     monkeypatch.setenv("TRIES", "1")
     monkeypatch.setenv("PAR", "2")
     monkeypatch.setenv("TMO", "30s")
     monkeypatch.setenv("LABEL", "experiment")
+    monkeypatch.setenv("CYBER", "test-program")
     monkeypatch.delenv("PREFLIGHT_CMD", raising=False)
     be = FakeBackend(lambda b, base, text, attempt:
-                     ok_envelope({"file": "x", "scanned": [], "bundles": []}))
+                     ok_envelope({"file": "x", "scanned": [1, 2], "bundles": []}))
     rc = asyncio.run(A.run_codex_role("triage", pdir, odir, agent="triage",
                                       backend=be, sleep_scale=0.0))
     assert rc == 0
     assert sorted(c["base"] for c in be.calls) == ["p0", "p1"]
     assert (odir / "run.json").is_file()
-    assert json.loads((odir / "run.json").read_text())["model"] == "fake-model"
+    run_data = json.loads((odir / "run.json").read_text())
+    assert run_data["model"] == "fake-model" and run_data.get("cyber_access") == ""
+    assert "CYBER is set" in capsys.readouterr().err
     assert (odir / ".agent-triage" / "AGENTS.md").is_file()
     assert (odir / ".agent-triage" / ".policy.md").is_file()
     assert (odir / "p0.json").is_file() and (odir / "p1.json").is_file()
@@ -312,11 +430,15 @@ def test_s1_entry_preflight_cmd_failure_halts(tmp_path, monkeypatch):
     pdir.mkdir()
     for i in range(2):
         (pdir / f"p{i}.md").write_text(f"task {i}\n")
+    kroot = tmp_path / "linux-9"
+    kroot.mkdir()
     monkeypatch.setenv("MODEL", "fake-model")
+    monkeypatch.setenv("KERNEL_SRC", str(kroot))
     monkeypatch.setenv("PREFLIGHT", "1")
     monkeypatch.setenv("TRIES", "1")
     monkeypatch.setenv("PREFLIGHT_CMD", "false")
-    be = FakeBackend(lambda b, base, text, attempt: ok_envelope({"file": "x"}))
+    be = FakeBackend(lambda b, base, text, attempt:
+                     ok_envelope({"file": "x", "scanned": [1, 2], "bundles": []}))
     rc = asyncio.run(A.run_codex_role("triage", pdir, odir, agent="triage",
                                       backend=be, sleep_scale=0.0))
     assert rc == 3
@@ -324,6 +446,26 @@ def test_s1_entry_preflight_cmd_failure_halts(tmp_path, monkeypatch):
     halt = json.loads((odir / "HALT.json").read_text())
     assert "preflight" in halt["why"]
     assert not (odir / "p1.json").exists()
+
+
+def test_s1_entry_refuses_without_kernel_tree_unless_explicitly_allowed(tmp_path, monkeypatch):
+    pdir = tmp_path / "prompts"
+    odir = tmp_path / "out"
+    pdir.mkdir()
+    (pdir / "t0.md").write_text("task\n")
+    monkeypatch.setenv("MODEL", "fake-model")
+    monkeypatch.setenv("KERNEL_SRC", str(tmp_path / "no-such-tree"))
+    monkeypatch.delenv("LANGORCH_ALLOW_NO_KERNEL", raising=False)
+    be = FakeBackend(lambda b, base, text, attempt:
+                     ok_envelope({"file": "x", "scanned": [1, 2], "bundles": []}))
+    rc = asyncio.run(A.run_codex_role("triage", pdir, odir, agent="triage",
+                                      backend=be, sleep_scale=0.0))
+    assert rc == 1 and be.calls == []
+    monkeypatch.setenv("LANGORCH_ALLOW_NO_KERNEL", "1")
+    monkeypatch.setenv("TRIES", "1")
+    rc = asyncio.run(A.run_codex_role("triage", pdir, odir, agent="triage",
+                                      backend=be, sleep_scale=0.0))
+    assert rc == 0 and len(be.calls) == 1
 
 
 def test_s2_entry_preflight_halts_on_first_machine_error(tmp_path, monkeypatch):
@@ -353,7 +495,7 @@ def test_s2_entry_preflight_halts_on_first_machine_error(tmp_path, monkeypatch):
     assert not (odir / "p1.json").exists()
 
 
-def test_s2_entry_trim_prompt_cmd_failure_halts(tmp_path, monkeypatch):
+def test_s2_entry_preflight_cmd_failure_halts(tmp_path, monkeypatch):
     pdir = tmp_path / "prompts"
     odir = tmp_path / "out"
     pdir.mkdir()
@@ -491,6 +633,21 @@ def test_round_graph_refuses_without_selector(monkeypatch):
     assert not [e for e in F.events if isinstance(e, str)]
 
 
+def test_round_graph_preserves_s0_ready_system_exit_codes():
+    class R0(FakeRun):
+        def s0_ready(self):
+            raise SystemExit(0)
+
+    class R3(FakeRun):
+        def s0_ready(self):
+            raise SystemExit(3)
+
+    out0 = run_graph(R0())
+    assert out0["rc"] == 0
+    out3 = run_graph(R3())
+    assert out3["rc"] == 3
+
+
 # --------------------------------------------------------------------------
 # shim / CLI wiring
 
@@ -586,7 +743,18 @@ def test_kernel_lookup_tools_are_read_only_and_confined(tmp_path):
     out = by["read_kernel_file"].invoke(
         {"path": "fs/nfsd/nfs4state.c", "start_line": 2, "end_line": 2})
     assert out == "0002| \tint foo(void);"
-    assert "lines" not in out or "0002|" in out
+    # symlinks pointing outside the tree are refused
+    (root / "fs/escape.c").symlink_to(outside)
+    assert "ERROR" in by["read_kernel_file"].invoke({"path": "fs/escape.c"})
+    # past the end of the file: a message, not a crash; huge windows refused
+    assert "no lines" in by["read_kernel_file"].invoke(
+        {"path": "fs/nfsd/nfs4state.c", "start_line": 9})
+    (root / "fs/many.c").write_text("".join(f"line {i}\n" for i in range(1, 2002)))
+    assert "ERROR" in by["read_kernel_file"].invoke(
+        {"path": "fs/many.c", "start_line": 1, "end_line": 2001})
+    assert "ERROR" in by["read_kernel_file"].invoke({"path": "fs/many.c"})
+    assert "0002|" in by["read_kernel_file"].invoke(
+        {"path": "fs/many.c", "start_line": 1, "end_line": 2000})
     # the tree name prefix is accepted as a relative path too
     assert "line one" in by["read_kernel_file"].invoke(
         {"path": "linux-9/fs/nfsd/nfs4state.c"})
@@ -599,6 +767,8 @@ def test_kernel_lookup_tools_are_read_only_and_confined(tmp_path):
     g = by["grep_kernel"].invoke({"pattern": "int foo", "path": "fs"})
     assert "fs/nfsd/nfs4state.c:2:" in g
     assert by["grep_kernel"].invoke({"pattern": "zzz_no_match"}).strip() == "(no matches)"
+    bad = by["grep_kernel"].invoke({"pattern": "[", "path": "fs"})
+    assert bad.startswith("ERROR: grep failed")
     assert "fs/" in by["list_kernel_dir"].invoke({})
     # the tool description tells the model where the read-only tree is
     assert str(root.resolve()) in by["read_kernel_file"].description
@@ -625,3 +795,26 @@ def test_real_lookup_tool_agent_call(tmp_path):
     assert isinstance(res.get("usage"), dict) and res["usage"]["total_tokens"] > 0
     # the model really went through the read-only lookup tool
     assert res.get("lookups", {}).get("read_kernel_file", 0) >= 1
+
+
+@pytest.mark.skipif(os.environ.get("LANGS_IT") != "1",
+                    reason="set LANGS_IT=1 to call the local OpenAI-compatible gateway")
+def test_real_tool_agent_accepts_existing_schema_without_title(tmp_path):
+    """ToolStrategy path with a real repo schema (no top-level `title`)."""
+    schema = json.loads((C.S1 / "schemas" / "relocate.json").read_text())
+    root = tmp_path / "linux-9"
+    root.mkdir()
+    backend = L.OpenAIBackend()
+    cfg = types.SimpleNamespace(model=os.environ.get("LANGS_IT_MODEL", "gpt-6.3-astra"),
+                                effort="low", timeout_s=150.0, stage="it_relocate_agent",
+                                role="relocate", agent="relocate", odir=tmp_path,
+                                tools_root=str(root))
+    res = asyncio.run(backend.ainvoke(
+        cfg=cfg, system_text="Use the lookup tool if needed. "
+                             "Answer with the structured JSON object only.",
+        user_text="Return a JSON object: cand_id='c1', answer='keep', "
+                  "location={file:'a.c', line:1, quote:'q'}, why='test'.",
+        schema=schema, prompt_base="relocate_agent", effort="low", attempt=1))
+    assert res["parsing_error"] is None and isinstance(res["parsed"], dict)
+    assert res["parsed"].get("cand_id") == "c1"
+    assert res["usage"]["total_tokens"] > 0

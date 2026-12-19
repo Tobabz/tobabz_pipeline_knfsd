@@ -11,9 +11,9 @@ S2="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(cd "$S2/.." && pwd)"
 PY="${LANG_PYTHON:-${PYTHON:-}}"
 if [ -z "$PY" ]; then
-  for c in "$ROOT/0_Pipeline_Preparation/work/venv/bin/python" "${HOME:-}/.venvs/tobabz-lang/bin/python"; do
-    if [ -x "$c" ]; then PY="$c"; break; fi
-  done
+  if [ -x "$ROOT/0_Pipeline_Preparation/work/venv/bin/python" ]; then
+    PY="$ROOT/0_Pipeline_Preparation/work/venv/bin/python"
+  fi
 fi
 [ -n "$PY" ] || PY=python3
 if ! "$PY" -c 'import langchain_openai, langgraph' >/dev/null 2>&1; then

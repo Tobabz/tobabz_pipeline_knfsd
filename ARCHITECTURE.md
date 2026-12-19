@@ -143,25 +143,31 @@ finishes brings its lab down so the next one has room.
 The two files that used to hold the call loop as bash are now thin shims into
 the `langorch/` package: `1_/bin/run_codex.sh` execs `python -m langorch
 codex ...`, `2_/bin/run_gen.sh` execs `python -m langorch gen ...`. Their
-arguments, environment and on-disk outputs are unchanged.
+arguments and environment names are the same and the on-disk output names and
+shapes are kept; the intentional differences (schema validation, failure
+classification, resume validity check, provenance id) are listed in README.
 
 | file | role |
 |---|---|
-| `langorch/llm.py` | LangChain `ChatOpenAI` over an OpenAI-compatible endpoint. S2 (and S1 without a kernel tree): `with_structured_output(method="json_schema", include_raw=True)` against the existing `schemas/*.json`. S1 with `KERNEL_SRC` present: a LangChain `create_agent` loop with the read-only kernel lookup tools (`read_kernel_file`, `grep_kernel`, `list_kernel_dir`, confined to the tree) and `ToolStrategy(schema)` for the answer - the counterpart of `codex exec --add-dir $SRCDIR`. Token usage is summed over the agent's AI messages; lookup counts are logged. Failure classification from LangChain/OpenAI exceptions into the gate's kinds (`cyber_policy` -> `cyber_filter`) |
-| `langorch/runner.py` | one prompt: message construction, timeout, retries, trim/effort ladder (S2), gate check/note, `tokens.jsonl`, `failures.jsonl`, `.calls`, `.stop`, `HALT.json`, `call/<base>.json`, `<base>.log`, atomic `<base>.json` write |
-| `langorch/graph.py` | LangGraph `StateGraph`: `plan` -> `Send` per pending prompt -> `call_one` -> `reduce`; compiled with `AsyncSqliteSaver` under `<out_dir>/.langgraph/prompts.sqlite3`, `max_concurrency=PAR` |
+| `langorch/llm.py` | LangChain `ChatOpenAI` over an OpenAI-compatible endpoint. S2 (and S1 only with `LANGORCH_ALLOW_NO_KERNEL=1`): `with_structured_output(method="json_schema", include_raw=True)` against the existing `schemas/*.json`. S1 with `KERNEL_SRC` present (otherwise it refuses): a LangChain `create_agent` loop with the read-only kernel lookup tools (`read_kernel_file`, `grep_kernel`, `list_kernel_dir`, confined to the tree) and `ToolStrategy(schema)` for the answer - the counterpart of `codex exec --add-dir $SRCDIR`. Token usage is summed over the agent's AI messages; lookup counts are logged. Failure classification from LangChain/OpenAI exceptions into the gate's kinds (`cyber_policy` -> `cyber_filter`) |
+| `langorch/runner.py` | one prompt: message construction, timeout, retries, schema validation of the parsed answer, trim/effort ladder (S2), gate check/note, `tokens.jsonl`, `failures.jsonl`, `.calls`, `.stop`, `HALT.json`, `call/<base>.json`, `<base>.log`, atomic `<base>.json` write |
+| `langorch/graph.py` | LangGraph `StateGraph`: `plan` -> `Send` per pending prompt -> `call_one` -> `reduce`; compiled with `AsyncSqliteSaver` in the runtime state dir (`LANGORCH_STATE_DIR`, else `<RUNS_DIR or runs>/.langgraph/`, never in `<out_dir>`), `max_concurrency=PAR` |
 | `langorch/app.py` | the S1 role runner and the S2 runner: system-prompt composition, `stamp_run.py`, preflight and `PREFLIGHT_CMD`, HALT files, exit codes |
 | `langorch/cli.py` | `python -m langorch codex|gen|tracing-status` |
 | `langorch/tracing.py` | opt-in LangSmith: `LANGSMITH_TRACING` + `LANGSMITH_API_KEY` gate, `call_config()` run names/tags/metadata, `ltrace()` spans for non-model steps |
-| `run_graph.py` | round-level LangGraph state graph wrapping the `run.py` stage functions (`prepare -> s1 -> s2 -> s3 -> s4 -> diag -> rederive -> finish_ok`, failing step -> `finish_fail`); same resume, `RESULT.md` and `closed.json` rules, checkpointer under `runs/.langgraph/rounds.sqlite3` |
+| `run_graph.py` | round-level LangGraph state graph wrapping the `run.py` stage functions (`prepare -> s1 -> s2 -> s3 -> s4 -> diag -> rederive -> finish_ok`, failing step -> `finish_fail`); same resume, `RESULT.md` and `closed.json` rules, checkpointer in the runtime state dir (`rounds.sqlite3`) |
 
 Resume still keys on the answer files: `plan` filters out prompts whose
-`<base>.json` already parses as a JSON object. The hidden `.langgraph/`
-directory does not match the `*.json`/`*.md` scans of the verifiers.
-Tracing is off - and no export is attempted - unless both a tracing flag and
-an API key are set. The codex CLI is no longer on the call path; `CYBER` is
-still accepted but the codex-only `--cyber-access-program` request field
-(`access_programs`) is not sent by the LangChain client.
+`<base>.json` already parses as a JSON object. Checkpointer databases live
+outside `<out_dir>` in the runtime state dir, so `closed.json` never hashes
+SQLite bytes. Answers are validated against the role's JSON schema in the
+runner before they are accepted; only an explicit refusal signal or a
+provider error is classified from the message, never prose inside a malformed
+answer. Tracing is off - and no export is attempted - unless both a tracing
+flag and an API key are set. The codex CLI is no longer on the call path;
+`CYBER` is still accepted but ignored, the codex-only
+`--cyber-access-program` request field (`access_programs`) is not sent by the
+LangChain client, and `run.json` records `cyber_access` as unused.
 
 ---
 

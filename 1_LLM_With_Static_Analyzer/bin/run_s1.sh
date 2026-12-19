@@ -37,8 +37,10 @@ fi
 step_done() { [ -e "$out/.done/$1" ]; }
 mark_done()  { : > "$out/.done/$1"; }
 
+# A live call shows up either as the old run_codex.sh wrapper or, after its
+# `exec`, as `python -m langorch codex <role> ...` (the LangChain runtime).
 _prev=$(ps -eo pid,args 2>/dev/null \
-        | grep -E "run_codex\.sh (triage|hunt|form) .*$out/" | grep -v grep \
+        | grep -E "(run_codex\.sh|langorch codex) (triage|hunt|form) .*$out/" | grep -v grep \
         | awk '{print $1}' | tr '\n' ' ')
 _orph=$(ps -eo pid,ppid,args 2>/dev/null \
         | awk '$2==1 && /xargs -P/ {print $1}' | tr '\n' ' ')
@@ -46,7 +48,7 @@ if [ -n "${_prev// /}" ] || [ -n "${_orph// /}" ]; then
   die "the call debt of the previous run is still there - run_codex [$_prev] · orphan xargs [$_orph].
    Starting now would call the same bundle twice and double the concurrent calls (measured).
    Stop them and run again:  kill $_prev $_orph
-   (an orphan xargs has no parent, so kill it by pid. The codex under it dies separately)"
+   (an orphan xargs has no parent, so kill it by pid. The LLM call under it dies separately)"
 fi
 
 say "0. the assembler's provenance"

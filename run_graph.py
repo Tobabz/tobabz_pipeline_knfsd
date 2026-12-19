@@ -15,9 +15,10 @@ also a graph:
   and an interrupted round is picked up again by the next run.
 * `closed.json` drift is checked before a closed round is re-opened, exactly
   as in `run.py`.
-* A SQLite checkpointer under `runs/.langgraph/rounds.sqlite3` records the
-  graph's node states.  It lives outside the round directory, so the
-  closed-round hash manifest is not affected.
+* A SQLite checkpointer (`LANGORCH_STATE_DIR`, else
+  `<RUNS_DIR or runs>/.langgraph/rounds.sqlite3`) records the graph's node
+  states.  It lives outside the round directory, so the closed-round hash
+  manifest is not affected.
 
 Usage (same environment variables as run.py):
 
@@ -74,10 +75,16 @@ def build_round_graph(R: Any, checkpointer: Any = None):
         try:
             await asyncio.to_thread(R.s0_ready)
         except SystemExit as e:
-            if e.code not in (0, None):
-                print(str(e), file=sys.stderr)
-                return {"rc": 1, "failed": True}
-            return {"rc": 0, "failed": False}
+            # Mirror an uncaught SystemExit from run.py: None/0 exits 0 without
+            # printing, a string prints to stderr and exits 1, an int keeps
+            # that code.  failed=True routes the graph to END (there is no rd).
+            code = e.code
+            if code is None or code == 0:
+                return {"rc": 0, "failed": True}
+            if isinstance(code, int):
+                return {"rc": code, "failed": True}
+            print(str(code), file=sys.stderr)
+            return {"rc": 1, "failed": True}
         rd = await asyncio.to_thread(R.resolve_round)
         try:
             os.environ.setdefault("CID_PREFIX", f"r{R.state(rd)['round']}-")
@@ -166,8 +173,9 @@ def build_round_graph(R: Any, checkpointer: Any = None):
 
 async def _run_round(R: Any) -> int:
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langorch import config as C
 
-    ckpt_dir = pathlib.Path(R.RUNS) / ".langgraph"
+    ckpt_dir = C.state_dir()
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     async with AsyncSqliteSaver.from_conn_string(str(ckpt_dir / "rounds.sqlite3")) as saver:
         app = build_round_graph(R, checkpointer=saver)

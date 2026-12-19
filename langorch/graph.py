@@ -11,14 +11,16 @@ The graph is a small map-reduce:
   runs `runner.call_one_job` (retries, gate, ledger, failure rows).
 * `reduce` merges the result rows (reducer: list concatenation).
 * Concurrency is bounded by LangGraph's `max_concurrency` (`PAR`).
-* The graph is compiled with `AsyncSqliteSaver` under
-  `<out_dir>/.langgraph/prompts.sqlite3`, so a run's node states are
-  persisted; resumption itself still keys on the answer files, exactly like
-  before.  The directory is hidden and does not collide with the verifiers'
-  `*.json` / `*.md` scans.
+* The graph is compiled with `AsyncSqliteSaver`.  Its database lives in the
+  runtime state directory (`LANGORCH_STATE_DIR`, else
+  `<RUNS_DIR or runs>/.langgraph`), never inside `<out_dir>`: round output
+  dirs are hash-frozen into `closed.json`, and checkpointer bytes have no
+  place in that manifest.  Resumption itself still keys on the answer files,
+  exactly like before.
 """
 from __future__ import annotations
 
+import hashlib
 import operator
 import pathlib
 import uuid
@@ -27,6 +29,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
+from . import config as C
 from . import runner as R
 
 
@@ -37,9 +40,10 @@ class FanState(TypedDict, total=False):
 
 
 def checkpoint_path(odir: pathlib.Path) -> pathlib.Path:
-    d = pathlib.Path(odir) / ".langgraph"
-    d.mkdir(parents=True, exist_ok=True)
-    return d / "prompts.sqlite3"
+    base = C.state_dir() / "prompts"
+    base.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(str(pathlib.Path(odir).resolve()).encode("utf-8")).hexdigest()[:16]
+    return base / f"{key}.sqlite3"
 
 
 def build_fanout_graph(cfg: R.CallConfig, backend):

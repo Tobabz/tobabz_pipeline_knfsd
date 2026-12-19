@@ -192,7 +192,7 @@ def _attempt_log(cfg: CallConfig, base: str, t: int, effort: str, secs: float,
         lines.append("ERROR: " + L.redact(f"{type(exc).__name__}: {exc}"))
     if parsing_error is not None:
         lines.append("ERROR: " + L.redact(f"structured output failed: {parsing_error}"))
-    refusal = L.refusal_text(raw) if raw is not None else ""
+    refusal = L.explicit_refusal(raw) if raw is not None else ""
     if refusal and (parsing_error is not None or not isinstance(parsed, dict)):
         lines.append("REFUSAL: " + L.redact(refusal[:500]))
     if parsed is not None and exc is None and parsing_error is None and not timed_out:
@@ -204,6 +204,9 @@ def _trim_prompt(use: pathlib.Path, dst: pathlib.Path) -> bool:
     r = subprocess.run(
         [_python(), str(C.S2 / "bin" / "trim_prompt.py"), str(use), str(dst),
          "--drop-one"], capture_output=True, text=True)
+    for stream in (r.stdout, r.stderr):
+        if stream and stream.strip():
+            print(stream.rstrip(), file=sys.stderr)
     return r.returncode == 0
 
 
@@ -232,7 +235,7 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
               file=sys.stderr)
         return {"base": base, "ok": False, "kind": "timeout_exhausted", "skipped": True}
 
-    if gate_check(cfg.odir, cfg.stage) != 0:
+    if await asyncio.to_thread(gate_check, cfg.odir, cfg.stage) != 0:
         print(f"  (x) {base} - the round's LLM gate is closed (not calling)",
               file=sys.stderr)
         return {"base": base, "ok": False, "kind": "gate", "skipped": True}
@@ -267,7 +270,8 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
                         user_text=use.read_text(encoding="utf-8"),
                         schema=cfg.schema, prompt_base=base,
                         effort=effort, attempt=t),
-                    timeout=cfg.timeout_s)
+                    timeout=(cfg.timeout_s if cfg.timeout_s and cfg.timeout_s > 0
+                             else None))
         except asyncio.TimeoutError:
             timed_out = True
         except Exception as e:  # noqa: BLE001 - classified and recorded below
@@ -301,6 +305,16 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
             not timed_out and exc is None and parsing_error is None
             and isinstance(parsed, dict) and res is not None)
 
+        # Enforce the role's JSON schema on the parsed object before accepting
+        # it: neither with_structured_output(method="json_schema") nor a raw
+        # dict passed to ToolStrategy validates the result client-side.
+        if ok:
+            _verrs = L.schema_errors(parsed, cfg.schema)
+            if _verrs:
+                ok = False
+                parsing_error = ValueError(
+                    "the answer does not satisfy the schema: " + "; ".join(_verrs))
+
         if ok:
             try:
                 _write_answer(out, parsed)
@@ -331,7 +345,7 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
                 print(f"  ok   {base} ({t} tries)")
             else:
                 print(f"  ok   {base}")
-            if gate_note(cfg.odir, "ok", cfg.stage, base) != 0:
+            if await asyncio.to_thread(gate_note, cfg.odir, "ok", cfg.stage, base) != 0:
                 _write_stop(cfg.odir, "the round's LLM gate closed (limit)")
             return {"base": base, "ok": True, "kind": "", "skipped": False}
 
@@ -346,11 +360,12 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
         elif exc is not None:
             rc, err = L.classify_exception(exc)
         elif parsing_error is not None or parsed is None:
-            refusal = L.refusal_text(raw) if raw is not None else ""
+            # Only an explicit refusal signal is a cyber_filter; prose in a
+            # malformed answer must never be scanned for usage/auth/connection
+            # words and close the round's gate.
+            refusal = L.explicit_refusal(raw) if raw is not None else ""
             if refusal:
-                rc, _detail = L.classify_text(refusal, default="bad_json")
-                if rc == "other":
-                    rc = "cyber_filter"
+                rc = "cyber_filter"
                 err = L.first_line(refusal)
             else:
                 rc = "bad_json"
@@ -379,7 +394,7 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
             }
         append_json(fail_log, fail_row)
 
-        if gate_note(cfg.odir, rc, cfg.stage, base, err) != 0:
+        if await asyncio.to_thread(gate_note, cfg.odir, rc, cfg.stage, base, err) != 0:
             _write_stop(cfg.odir, f"the round's LLM gate closed ({rc})")
             break
 
@@ -389,9 +404,8 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
                 await asyncio.sleep(wait_s)
             if cfg.features == "s2" and rc == "timeout" and trimmed == 0:
                 dst = cfg.odir / f"{base}.trim.md"
-                if _trim_prompt(use, dst):
+                if await asyncio.to_thread(_trim_prompt, use, dst):
                     use = dst
-                    trimmed = 1
                     size = dst.stat().st_size if dst.is_file() else 0
                     print(f"  v {base} - it was cut. Calling again with the prompt "
                           f"stripped of context unrelated to the diagnosis ({size} bytes)",
@@ -399,6 +413,9 @@ async def call_one_job(cfg: CallConfig, backend, job: dict) -> dict:
                 else:
                     print(f"  · {base} - there is no section that can be taken out "
                           f"(effort is next)", file=sys.stderr)
+                # As in the old wrapper: the trim step was tried once, so a
+                # later cut goes to the effort ladder even if nothing was cut.
+                trimmed = 1
             elif cfg.features == "s2" and rc == "timeout" and t >= 2:
                 new_effort = C.EFFORT_LADDER.get(effort)
                 if new_effort:

@@ -53,14 +53,43 @@ def require_model() -> str:
 
 
 def parse_tmo(value: str | None, default: str = "30m") -> tuple[str, float]:
-    """Return (raw setting, seconds) for values such as `30m`, `90s`, `1800`."""
+    """Return (raw setting, seconds) for values such as `30m`, `90s`, `1800`.
+
+    0, inf and none mean no TMO cut (GNU timeout's `timeout 0` behaviour).
+    """
     raw = (value or default).strip()
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhSMH]?)", raw)
+    low = raw.lower()
+    if low in ("0", "inf", "infinity", "none", "off", ""):
+        return raw or "0", 0.0
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smhdSMHD]?)", raw)
     if not m:
-        raise SystemExit(f"TMO={raw!r} is not a duration like 30m, 90s or 1800")
+        raise SystemExit(f"TMO={raw!r} is not a duration like 30m, 90s, 1800 or 1d")
     n = float(m.group(1))
     unit = (m.group(2) or "s").lower()
-    return raw, n * {"s": 1.0, "m": 60.0, "h": 3600.0}[unit]
+    return raw, n * {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}[unit]
+
+
+def preflight_enabled() -> bool:
+    """The old wrapper's `[ "${PREFLIGHT:-1}" = 1 ]`: unset/empty -> on, only 1 -> on."""
+    v = os.environ.get("PREFLIGHT")
+    if v is None or v.strip() == "":
+        return True
+    return v.strip() == "1"
+
+
+def state_dir() -> pathlib.Path:
+    """Where LangGraph checkpointer databases live - outside round output dirs.
+
+    `LANGORCH_STATE_DIR` overrides; otherwise `<RUNS_DIR or runs>/.langgraph`.
+    Keeping them out of `<out_dir>` means the closed-round hash manifest never
+    includes SQLite bytes.
+    """
+    env = (os.environ.get("LANGORCH_STATE_DIR") or "").strip()
+    if env:
+        return pathlib.Path(env)
+    runs = (os.environ.get("RUNS_DIR") or "").strip()
+    base = pathlib.Path(runs) if runs else (ROOT / "runs")
+    return base / ".langgraph"
 
 
 def int_env(name: str, default: int) -> int:

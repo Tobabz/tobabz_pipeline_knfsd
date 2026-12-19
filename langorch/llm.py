@@ -44,7 +44,9 @@ CYBER_HINTS = (
     "cyber policy",
     "cybersecurity",
     "content policy",
+    "content_policy",
     "policy violation",
+    "policy_violation",
     "content_filter",
     "moderation",
     "safety filter",
@@ -131,8 +133,12 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     except (TypeError, ValueError):
         status = None
 
+    # A provider/client timeout is not the local whole-call TMO cut.  The old
+    # wrapper classified log lines containing "timed out"/"timeout" as a
+    # connection problem (and retried); only GNU timeout's exit 124 meant
+    # `timeout` (the S2 trim / effort-ladder / timeout_exhausted path).
     if isinstance(exc, TimeoutError) or name in TIMEOUT_NAMES:
-        return "timeout", first_line(msg)
+        return "connection", first_line(msg)
 
     low = (name + " " + msg).lower()
     if name in ("RateLimitError", "RateLimitException") or status == 429:
@@ -156,31 +162,92 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     return "other", first_line(msg)
 
 
-def refusal_text(raw: Any) -> str:
-    """Text of a model refusal carried by an `AIMessage`, if any."""
+REFUSAL_PHRASES = (
+    "i can't help",
+    "i cannot help",
+    "i can't assist",
+    "i cannot assist",
+    "unable to assist",
+    "unable to help",
+    "i'm unable to",
+    "i am unable to",
+    "i cannot provide",
+    "i can't provide",
+    "i won't be able",
+    "against my policy",
+    "not able to help",
+)
+
+
+def _refusal_blocks(content: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                if str(block.get("type") or "") == "refusal" or "refusal" in block:
+                    v = block.get("refusal") or block.get("text") or ""
+                    if isinstance(v, str) and v.strip():
+                        out.append(v)
+    return out
+
+
+def explicit_refusal(raw: Any) -> str:
+    """A model refusal signalled by the message itself (not arbitrary text).
+
+    Only structured refusal fields/blocks, a refusal/content_filter finish
+    reason, or a short plain-text message that is itself a refusal phrase is
+    reported.  Ordinary prose in a malformed JSON answer is never treated as a
+    provider refusal/usage/auth error.
+    """
     if raw is None:
         return ""
     bits: list[str] = []
+    signalled = False
     v = getattr(raw, "refusal", None)
     if isinstance(v, str) and v.strip():
         bits.append(v)
+        signalled = True
     ak = getattr(raw, "additional_kwargs", None) or {}
     if isinstance(ak, dict):
-        v = ak.get("refusal")
-        if isinstance(v, str) and v.strip():
-            bits.append(v)
+        if isinstance(ak.get("refusal"), str) and ak["refusal"].strip():
+            bits.append(ak["refusal"])
+            signalled = True
     rm = getattr(raw, "response_metadata", None) or {}
     if isinstance(rm, dict):
-        v = rm.get("refusal")
-        if isinstance(v, str) and v.strip():
-            bits.append(v)
+        if isinstance(rm.get("refusal"), str) and rm["refusal"].strip():
+            bits.append(rm["refusal"])
+            signalled = True
+        fr = str(rm.get("finish_reason") or rm.get("normalized_finish_reason") or "").lower()
+        if fr in ("refusal", "content_filter"):
+            bits.append(fr)
+            signalled = True
         inc = rm.get("incomplete_details")
         if isinstance(inc, dict) and str(inc.get("reason") or "") == "content_filter":
             bits.append("content_filter")
+            signalled = True
     content = getattr(raw, "content", None)
-    if isinstance(content, str) and content.strip() and not bits:
-        bits.append(content[:500])
-    return " ".join(bits)
+    for b in _refusal_blocks(content):
+        bits.append(b)
+        signalled = True
+    try:
+        blocks = getattr(raw, "content_blocks", None)
+    except Exception:
+        blocks = None
+    for b in _refusal_blocks(blocks):
+        bits.append(b)
+        signalled = True
+    if signalled:
+        return " ".join(bits) if bits else "refusal"
+    if isinstance(content, str):
+        low = content.strip().lower()
+        if 0 < len(low) <= 2000 and any(p in low for p in REFUSAL_PHRASES):
+            return content[:500]
+    return ""
+
+
+def refusal_text(raw: Any) -> str:
+    """Backward-compatible alias: explicit refusal text of an AIMessage."""
+    return explicit_refusal(raw)
 
 
 def usage_of(raw: Any) -> dict:
@@ -226,6 +293,8 @@ def usage_of_messages(messages: list) -> dict:
         um = getattr(m, "usage_metadata", None)
         if not isinstance(um, dict):
             continue
+        if not any(k in um for k in ("input_tokens", "output_tokens", "total_tokens")):
+            continue
         seen = True
 
         def _num(v):
@@ -249,6 +318,32 @@ def usage_of_messages(messages: list) -> dict:
         "total_tokens": tot,
         "reasoning_tokens": reasoning if seen_reason else None,
     }
+
+
+def schema_errors(parsed: Any, schema: dict) -> list[str]:
+    """Validate a parsed answer against the role's JSON schema.
+
+    LangChain's JSON-schema structured-output path does not enforce the schema
+    on the parsed object by itself (and a raw dict passed to `ToolStrategy` is
+    returned as-is), so the runner checks the answer before it is accepted.
+    Returns a short list of messages; empty means valid.
+    """
+    try:
+        import jsonschema
+    except Exception as e:  # pragma: no cover - requirements pin jsonschema
+        return [f"the schema validator (jsonschema) is not available: {e}"]
+    try:
+        validator = jsonschema.Draft202012Validator(schema)
+        errs: list[str] = []
+        for e in sorted(validator.iter_errors(parsed), key=lambda e: list(e.path)):
+            loc = "$" + "".join(
+                f"[{p}]" if isinstance(p, int) else f".{p}" for p in e.path)
+            errs.append(f"{loc}: {e.message}")
+            if len(errs) >= 5:
+                break
+        return errs
+    except Exception as e:
+        return [f"schema validation failed: {e}"]
 
 
 def make_kernel_tools(tools_root: str) -> list:
@@ -288,23 +383,36 @@ def make_kernel_tools(tools_root: str) -> list:
         if target is None or not target.is_file():
             return f"ERROR: {path!r} is not a file under the read-only kernel tree {root}"
         try:
-            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError as e:
-            return f"ERROR: could not read {path!r}: {e}"
-        try:
             start = max(1, int(start_line or 1))
             end = int(end_line or 0)
         except (TypeError, ValueError):
             return "ERROR: start_line and end_line must be integers"
-        if end <= 0 or end > len(lines):
-            end = len(lines)
-        if end < start:
-            return f"ERROR: end_line ({end}) is before start_line ({start}); the file has {len(lines)} lines"
-        if end - start + 1 > 2000:
-            return (f"ERROR: {end - start + 1} lines is too many for one call (the file has "
-                    f"{len(lines)} lines). Ask for a window of at most 2000 lines "
-                    f"with start_line/end_line.")
-        return "\n".join(f"{i:04d}| {lines[i - 1]}" for i in range(start, end + 1))
+        if end and end < start:
+            return f"ERROR: end_line ({end}) is before start_line ({start})"
+        if end and (end - start + 1) > 2000:
+            return (f"ERROR: {end - start + 1} lines is too many for one call "
+                    f"(at most 2000). Ask for a smaller window with start_line/end_line.")
+        out: list[str] = []
+        try:
+            with target.open("r", encoding="utf-8", errors="replace") as fh:
+                for n, line in enumerate(fh, 1):
+                    if n < start:
+                        continue
+                    if end and n > end:
+                        break
+                    if not end and len(out) >= 2000:
+                        return ("ERROR: the file has more than 2000 lines from start_line; "
+                                "ask for a window of at most 2000 lines with "
+                                "start_line/end_line.")
+                    s = line.rstrip("\n").rstrip("\r")
+                    if len(s) > 2000:
+                        s = s[:2000] + " ...[line truncated]"
+                    out.append(f"{n:04d}| {s}")
+        except OSError as e:
+            return f"ERROR: could not read {path!r}: {e}"
+        if not out:
+            return f"(no lines: start_line {start} is past the end of the file)"
+        return "\n".join(out)
 
     def grep_kernel(pattern: str, path: str = ".", max_matches: int = 100) -> str:
         target = _resolve(path)
@@ -323,9 +431,11 @@ def make_kernel_tools(tools_root: str) -> list:
         proc = None
         timed_out = [False]
         timer = None
+        err_txt = ""
         try:
             proc = subprocess.Popen(cmd, cwd=str(root), stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True)
+                                    stderr=subprocess.PIPE, text=True,
+                                    errors="replace")
 
             def _kill():
                 timed_out[0] = True
@@ -352,6 +462,12 @@ def make_kernel_tools(tools_root: str) -> list:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+            if (proc.returncode not in (0, 1) and not timed_out[0]
+                    and proc.stderr is not None):
+                try:
+                    err_txt = proc.stderr.read()
+                except (OSError, ValueError):
+                    err_txt = ""
         except OSError as e:
             return f"ERROR: grep could not run: {e}"
         finally:
@@ -369,6 +485,8 @@ def make_kernel_tools(tools_root: str) -> list:
         if timed_out[0]:
             out.append("... (grep hit the 25 s time limit; narrow the path or pattern)")
         if not out:
+            if str(err_txt).strip():
+                return "ERROR: grep failed: " + str(err_txt).strip().splitlines()[0][:300]
             return "(no matches)"
         text = "\n".join(out)
         if len(out) >= limit:
@@ -430,12 +548,19 @@ class OpenAIBackend:
     def _chat_model(self, *, model: str, effort: str | None, timeout_s: float):
         from langchain_openai import ChatOpenAI
 
+        # The outer asyncio.wait_for in the runner is the TMO cut (the old GNU
+        # timeout 124).  Give the HTTP client a little more than TMO so a
+        # local cut is reported as `timeout` rather than racing the client's
+        # own APITimeoutError (which is retried as a connection problem).
+        inner = None
+        if timeout_s and float(timeout_s) > 0:
+            inner = float(timeout_s) + max(5.0, min(60.0, float(timeout_s) * 0.1))
         return ChatOpenAI(
             model=model,
             base_url=self.base_url,
             api_key=self.api_key,
             reasoning_effort=effort or None,
-            timeout=timeout_s,
+            timeout=inner,
             max_retries=0,
             use_responses_api=self.use_responses_api,
         )

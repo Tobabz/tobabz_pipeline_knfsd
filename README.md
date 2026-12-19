@@ -55,12 +55,15 @@ All LLM calls go through the `langorch/` package at the repo root:
   `0_Pipeline_Preparation/work/src/linux-7.3.1`): `read_kernel_file`
   (numbered `NNNN| ` lines), `grep_kernel` (`grep -rInE`) and
   `list_kernel_dir`. Lookup counts are logged per attempt in `<base>.log`
-  (`lookups read_kernel_file=1 ...`). If the tree is not present the call
-  falls back to a single structured call without tools (a warning is printed).
+  (`lookups read_kernel_file=1 ...`). The tree must exist: if it is missing the
+  S1 entry refuses to run (the role prompts expect the lookup tool) unless
+  `LANGORCH_ALLOW_NO_KERNEL=1` explicitly allows single calls without tools.
   There is no shell and nothing can be written or executed.
 - **LangGraph** - the per-prompt call fan-out is a `StateGraph` map-reduce
   (`Send` per pending prompt, then a reducer) compiled with an async SQLite
-  checkpointer under `<out_dir>/.langgraph/`. `PAR` maps to the graph's
+  checkpointer in the runtime state directory (`LANGORCH_STATE_DIR`, else
+  `<RUNS_DIR or runs>/.langgraph/`), never in `<out_dir>` (round output dirs
+  are hash-frozen into `closed.json`). `PAR` maps to the graph's
   `max_concurrency`. `run_graph.py` puts the round stages (S1 -> S4 -> diag ->
   rederive) in a LangGraph graph as well and reuses the `run.py` stage
   functions, so resume (`round.json`), `RESULT.md` and `closed.json` behave
@@ -76,8 +79,20 @@ All LLM calls go through the `langorch/` package at the repo root:
   LLM gate (`bin/llm_gate.py`). Failure kinds keep their names
   (`cyber_filter`, `usage_limit`, `auth`, `connection`, `timeout`,
   `bad_json`, `other`) and are classified from LangChain/OpenAI exceptions
-  (an upstream `cyber_policy` response is recorded as `cyber_filter`).
-- `bin/run_s1.sh`, `run.py`, `gate.sh`, `bin/rederive.py` need no change.
+  (an upstream `cyber_policy` or `content_policy_violation` response is
+  recorded as `cyber_filter`; a provider/client timeout is a retryable
+  `connection` problem). The local whole-call `TMO` cut is the only `timeout`
+  kind that drives the S2 trim/effort-ladder/`timeout_exhausted` path. Answers
+  are validated against the role's JSON schema before being accepted, so a
+  malformed object is `bad_json` and never a successful answer. Resume treats
+  `<base>.json` as done only when it parses as a JSON object (the old wrapper
+  checked non-empty only), so a corrupt partial file is called again.
+- `run.py`, `gate.sh`, `bin/rederive.py` need no change; `run_s1.sh` only
+  extends its live-call debt guard to recognise `langorch codex` processes.
+- The provenance builder id includes the `langorch/` modules. Outputs stamped
+  before this port therefore fail the provenance admission check on purpose
+  (the model call code changed); start a new round or clear that stage's
+  output instead of mixing stamps.
 - `python -m langorch tracing-status` prints whether LangSmith is on.
 
 **Endpoint.** `OPENAI_BASE_URL` / `OPENAI_API_KEY` choose the OpenAI-compatible
@@ -86,10 +101,11 @@ endpoint. When neither is set, the client falls back to the local gateway
 CLI was configured against accepts any bearer token). `LANGORCH_BASE_URL`
 overrides both. Chat Completions vs the Responses API can be chosen with
 `LANGORCH_USE_RESPONSES_API=0|1` (default `1`; both were verified against the
-gateway). `CYBER` is still accepted but has no effect: the codex-only
-`--cyber-access-program` request field (`access_programs`) is not sent by the
-LangChain client, so a round that needs that program has to run through the
-codex CLI or a gateway/account where the request is admitted without it.
+gateway). `CYBER` is accepted for compatibility but ignored (and recorded as
+unused in `run.json`): the codex-only `--cyber-access-program` request field
+(`access_programs`) is not sent by the LangChain client, so a round that needs
+that program has to run through the codex CLI or a gateway/account where the
+request is admitted without it.
 
 **LangSmith tracing** is opt-in and off unless both a flag and a key are set:
 
@@ -208,7 +224,9 @@ and re-asking S1 when a candidate's location is wrong (`1_LLM_With_Static_Analyz
 | `MODEL`, `EFFORT`, `TMO`, `TRIES` | LLM settings (`MODEL` is required; `EFFORT` overrides the S2 generation effort, S1 role efforts are fixed in `langorch/config.py`) |
 | `OPENAI_BASE_URL`, `OPENAI_API_KEY` | OpenAI-compatible endpoint and key (defaults: local gateway `http://127.0.0.1:10100/v1`, dummy key `local`) |
 | `LANG_PYTHON` | interpreter for the `langorch` shims (else repo venv python, else `python3`) |
-| `CYBER` | accepted for compatibility; the codex-only `--cyber-access-program` flag is no longer passed |
+| `LANGORCH_STATE_DIR` | LangGraph checkpointer database directory (default `<RUNS_DIR or runs>/.langgraph`) |
+| `LANGORCH_ALLOW_NO_KERNEL` | `1` lets S1 run single calls without the kernel tree lookup tools (default refuses) |
+| `CYBER` | accepted for compatibility but ignored; the codex-only `--cyber-access-program` flag is no longer passed and `run.json` records `cyber_access` as unused |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | opt-in LangSmith tracing (off without a key) |
 | `SELECT`, `SELECT_ALL`, `AGENTS` | S1 file prefixes, whole scope, hunter lenses (`memory lifetime concurrency`) |
 | `PAR`, `S4_LIMIT`, `S4_BUDGET_MIN`, `RUNS_DIR` | round parallelism, S4 limits, round directory |
