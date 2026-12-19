@@ -574,8 +574,12 @@ class OpenAIBackend:
         # an annotation only and does not change the contract.
         api_schema = dict(schema)
         api_schema.setdefault("title", "structured_output")
+        # strict=True makes the provider enforce the JSON schema (all required
+        # fields, no extra properties), as codex --output-schema did.  With the
+        # default None the model can omit required fields; the runner's own
+        # jsonschema check then rejects the answer as bad_json.
         return chat.with_structured_output(api_schema, method="json_schema",
-                                           include_raw=True)
+                                           include_raw=True, strict=True)
 
     async def _ainvoke_structured(self, *, cfg, system_text: str, user_text: str,
                                   schema: dict, prompt_base: str, effort: str,
