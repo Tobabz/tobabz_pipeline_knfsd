@@ -167,9 +167,11 @@ runner before they are accepted; only an explicit refusal signal or a
 provider error is classified from the message, never prose inside a malformed
 answer. Tracing is off - and no export is attempted - unless both a tracing
 flag and an API key are set. The codex CLI is no longer on the call path;
-`CYBER` is still accepted but ignored, the codex-only
-`--cyber-access-program` request field (`access_programs`) is not sent by the
-LangChain client, and `run.json` records `cyber_access` as unused.
+`CYBER` (`standard`, `daybreak_blue` or `daybreak_red`) is sent as the Responses
+API top-level `access_programs: {"cyber": CYBER}` field on every S1/S2 model
+call through `ChatOpenAI(extra_body=...)`, and `run.json` records it in
+`cyber_access`. Setting it forces the Responses transport; without `CYBER` the
+field is omitted.
 
 ---
 

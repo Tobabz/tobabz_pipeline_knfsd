@@ -325,6 +325,48 @@ def test_s2_timeout_trims_then_lowers_effort_and_marks_exhausted(tmp_path):
     assert results2[0]["kind"] == "timeout_exhausted"
 
 
+def test_cyber_access_program_is_validated_and_forwarded(monkeypatch):
+    monkeypatch.delenv("CYBER", raising=False)
+    assert C.cyber_program() == ""
+    monkeypatch.setenv("CYBER", "daybreak_blue")
+    assert C.cyber_program() == "daybreak_blue"
+    monkeypatch.setenv("CYBER", "daybreak_red")
+    assert C.cyber_program() == "daybreak_red"
+    monkeypatch.setenv("CYBER", "standard")
+    assert C.cyber_program() == "standard"
+    monkeypatch.setenv("CYBER", "not-a-program")
+    with pytest.raises(SystemExit) as ei:
+        C.cyber_program()
+    assert "daybreak_blue" in str(ei.value)
+    assert L.access_programs_extra("") is None
+    assert L.access_programs_extra("daybreak_blue") == {
+        "access_programs": {"cyber": "daybreak_blue"}}
+    # ChatOpenAI receives the top-level extra_body field and becomes a
+    # Responses-API call when a program is requested.
+    import langchain_openai
+    got = {}
+
+    class FakeChat:
+        def __init__(self, **kw):
+            got.update(kw)
+
+    monkeypatch.setattr(langchain_openai, "ChatOpenAI", FakeChat)
+    b = L.OpenAIBackend(base_url="http://x/v1", api_key="local",
+                        use_responses_api=True)
+    b._chat_model(model="m", effort="low", timeout_s=30, cyber="daybreak_blue")
+    assert got["extra_body"] == {"access_programs": {"cyber": "daybreak_blue"}}
+    assert got["use_responses_api"] is True
+    got.clear()
+    b._chat_model(model="m", effort="low", timeout_s=30, cyber="")
+    assert "extra_body" not in got
+    # a Chat Completions-only client is upgraded to Responses for access_programs
+    b2 = L.OpenAIBackend(base_url="http://x/v1", api_key="local",
+                         use_responses_api=False)
+    b2._chat_model(model="m", effort="low", timeout_s=30, cyber="standard")
+    assert got["use_responses_api"] is True and got["extra_body"] == {
+        "access_programs": {"cyber": "standard"}}
+
+
 def test_failure_classification_of_provider_errors():
     rc, _ = L.classify_exception(RuntimeError(
         "ValueError: ResponseError(code='cyber_policy', message='Upstream reported a "
@@ -404,7 +446,7 @@ def test_s1_entry_preflight_stamp_and_agents(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PAR", "2")
     monkeypatch.setenv("TMO", "30s")
     monkeypatch.setenv("LABEL", "experiment")
-    monkeypatch.setenv("CYBER", "test-program")
+    monkeypatch.setenv("CYBER", "daybreak_blue")
     monkeypatch.delenv("PREFLIGHT_CMD", raising=False)
     be = FakeBackend(lambda b, base, text, attempt:
                      ok_envelope({"file": "x", "scanned": [1, 2], "bundles": []}))
@@ -414,8 +456,8 @@ def test_s1_entry_preflight_stamp_and_agents(tmp_path, monkeypatch, capsys):
     assert sorted(c["base"] for c in be.calls) == ["p0", "p1"]
     assert (odir / "run.json").is_file()
     run_data = json.loads((odir / "run.json").read_text())
-    assert run_data["model"] == "fake-model" and run_data.get("cyber_access") == ""
-    assert "CYBER is set" in capsys.readouterr().err
+    assert run_data["model"] == "fake-model"
+    assert run_data.get("cyber_access") == "daybreak_blue"
     assert (odir / ".agent-triage" / "AGENTS.md").is_file()
     assert (odir / ".agent-triage" / ".policy.md").is_file()
     assert (odir / "p0.json").is_file() and (odir / "p1.json").is_file()

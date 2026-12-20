@@ -35,6 +35,22 @@ DEFAULT_GEN_EFFORT = "medium"
 # The effort ladder the S2 entry walks down after repeated cuts.
 EFFORT_LADDER = {"xhigh": "high", "high": "medium", "medium": "low"}
 
+# Values the codex CLI accepted for --cyber-access-program.  The same value is
+# sent as the Responses API top-level `access_programs: {"cyber": value}`.
+CYBER_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
+
+
+def cyber_program() -> str:
+    """The CYBER access program to request, or '' when CYBER is not set."""
+    v = (os.environ.get("CYBER") or "").strip()
+    if not v:
+        return ""
+    if v not in CYBER_PROGRAMS:
+        raise SystemExit(
+            f"CYBER={v!r} is not a cyber access program; use one of "
+            f"{', '.join(CYBER_PROGRAMS)} (same values as codex --cyber-access-program)")
+    return v
+
 
 def env_flag(name: str, default: bool = True) -> bool:
     v = os.environ.get(name)

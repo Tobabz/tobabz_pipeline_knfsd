@@ -58,6 +58,7 @@ class CallConfig:
     sleep_scale: float = 1.0
     label: str = "experiment"
     tools_root: str | None = None
+    cyber: str = ""            # standard|daybreak_blue|daybreak_red ('' = omit)
 
 
 def now_iso() -> str:

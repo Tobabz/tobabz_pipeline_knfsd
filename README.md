@@ -103,11 +103,12 @@ endpoint. When neither is set, the client falls back to the local gateway
 CLI was configured against accepts any bearer token). `LANGORCH_BASE_URL`
 overrides both. Chat Completions vs the Responses API can be chosen with
 `LANGORCH_USE_RESPONSES_API=0|1` (default `1`; both were verified against the
-gateway). `CYBER` is accepted for compatibility but ignored (and recorded as
-unused in `run.json`): the codex-only `--cyber-access-program` request field
-(`access_programs`) is not sent by the LangChain client, so a round that needs
-that program has to run through the codex CLI or a gateway/account where the
-request is admitted without it.
+gateway). `CYBER=standard|daybreak_blue|daybreak_red` is sent as the Responses
+API top-level `access_programs: {"cyber": CYBER}` field on every S1 and S2
+model call (the LangChain counterpart of `codex exec
+--cyber-access-program`); when it is set the client always uses the Responses
+API. An invalid value fails before any call. `run.json` records the requested
+program in `cyber_access`. Without `CYBER` the field is omitted.
 
 **LangSmith tracing** is opt-in and off unless both a flag and a key are set:
 
@@ -228,7 +229,7 @@ and re-asking S1 when a candidate's location is wrong (`1_LLM_With_Static_Analyz
 | `LANG_PYTHON` | interpreter for the `langorch` shims (else repo venv python, else `python3`) |
 | `LANGORCH_STATE_DIR` | LangGraph checkpointer database directory (default `<RUNS_DIR or runs>/.langgraph`) |
 | `LANGORCH_ALLOW_NO_KERNEL` | `1` lets S1 run single calls without the kernel tree lookup tools (default refuses) |
-| `CYBER` | accepted for compatibility but ignored; the codex-only `--cyber-access-program` flag is no longer passed and `run.json` records `cyber_access` as unused |
+| `CYBER` | `standard`, `daybreak_blue` or `daybreak_red`; sent as Responses API `access_programs.cyber` on S1/S2 calls and recorded in `run.json` (`cyber_access`) |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | opt-in LangSmith tracing (off without a key) |
 | `SELECT`, `SELECT_ALL`, `AGENTS` | S1 file prefixes, whole scope, hunter lenses (`memory lifetime concurrency`) |
 | `PAR`, `S4_LIMIT`, `S4_BUDGET_MIN`, `RUNS_DIR` | round parallelism, S4 limits, round directory |

@@ -530,6 +530,20 @@ def make_kernel_tools(tools_root: str) -> list:
     ]
 
 
+def access_programs_extra(cyber: str | None) -> dict | None:
+    """Top-level extra_body for the Responses API access_programs field.
+
+    The codex CLI's `--cyber-access-program <PROGRAM>` becomes the Responses API
+    top-level `access_programs: {"cyber": "<PROGRAM>"}` field (opencodex reads
+    `body.access_programs.cyber`; the accepted programs are standard,
+    daybreak_blue and daybreak_red).  Empty/unset means omit the field.
+    """
+    v = str(cyber or "").strip()
+    if not v:
+        return None
+    return {"access_programs": {"cyber": v}}
+
+
 # --------------------------------------------------------------------------
 # backend
 
@@ -545,7 +559,8 @@ class OpenAIBackend:
         self.api_key = api_key or gk
         self.use_responses_api = gr if use_responses_api is None else bool(use_responses_api)
 
-    def _chat_model(self, *, model: str, effort: str | None, timeout_s: float):
+    def _chat_model(self, *, model: str, effort: str | None, timeout_s: float,
+                    cyber: str = ""):
         from langchain_openai import ChatOpenAI
 
         # The outer asyncio.wait_for in the runner is the TMO cut (the old GNU
@@ -555,6 +570,11 @@ class OpenAIBackend:
         inner = None
         if timeout_s and float(timeout_s) > 0:
             inner = float(timeout_s) + max(5.0, min(60.0, float(timeout_s) * 0.1))
+        extra = access_programs_extra(cyber)
+        # access_programs is a Responses API top-level field (codex only sent
+        # it on Responses requests); force the Responses transport when a
+        # program is requested.
+        use_responses = self.use_responses_api or (extra is not None)
         return ChatOpenAI(
             model=model,
             base_url=self.base_url,
@@ -562,12 +582,14 @@ class OpenAIBackend:
             reasoning_effort=effort or None,
             timeout=inner,
             max_retries=0,
-            use_responses_api=self.use_responses_api,
+            use_responses_api=use_responses,
+            **({'extra_body': extra} if extra else {}),
         )
 
     def _structured(self, *, model: str, effort: str | None, timeout_s: float,
-                    schema: dict):
-        chat = self._chat_model(model=model, effort=effort, timeout_s=timeout_s)
+                    schema: dict, cyber: str = ""):
+        chat = self._chat_model(model=model, effort=effort, timeout_s=timeout_s,
+                                cyber=cyber)
         # LangChain converts the dict schema through `convert_to_openai_tool`,
         # which needs a top-level `title` (it becomes the schema name).  The
         # repo schemas do not carry one; add a neutral title on a copy - it is
@@ -588,7 +610,8 @@ class OpenAIBackend:
         from langchain_core.runnables import RunnableLambda
 
         structured = self._structured(
-            model=cfg.model, effort=effort, timeout_s=cfg.timeout_s, schema=schema)
+            model=cfg.model, effort=effort, timeout_s=cfg.timeout_s, schema=schema,
+            cyber=getattr(cfg, "cyber", ""))
         # The prompt text is free text (kernel source, quotes, braces): plain
         # messages are built with a lambda instead of a formatting template.
         messages = RunnableLambda(
@@ -610,7 +633,8 @@ class OpenAIBackend:
 
         api_schema = dict(schema)
         api_schema.setdefault("title", "structured_output")
-        chat = self._chat_model(model=cfg.model, effort=effort, timeout_s=cfg.timeout_s)
+        chat = self._chat_model(model=cfg.model, effort=effort, timeout_s=cfg.timeout_s,
+                                cyber=getattr(cfg, "cyber", ""))
         agent = create_agent(
             chat, tools=make_kernel_tools(cfg.tools_root), system_prompt=system_text,
             response_format=ToolStrategy(api_schema), name=f"langorch_{cfg.role}")

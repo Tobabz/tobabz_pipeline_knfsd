@@ -121,12 +121,7 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
     par = C.int_env("PAR", 4)
     tokens_path = pathlib.Path(os.environ.get("TOKENS") or (odir / "tokens.jsonl"))
     label = os.environ.get("LABEL") or "experiment"
-    _cyber_env = os.environ.get("CYBER") or ""
-    cyber = ""  # not sent by the LangChain client; run.json records it as unused
-    if _cyber_env:
-        print("warning: CYBER is set but the LangChain runtime does not send "
-              "the codex-only --cyber-access-program field (access_programs) - "
-              "ignoring it", file=sys.stderr)
+    cyber = C.cyber_program()  # CYBER -> Responses API access_programs.cyber
     preflight = C.preflight_enabled()
     preflight_cmd = os.environ.get("PREFLIGHT_CMD") or None
     limit = int(limit or 0)
@@ -171,8 +166,8 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
         print(f"cannot compose the agent instructions: {e}", file=sys.stderr)
         return 1
 
-    # provenance stamp (same arguments as the shell wrapper passed; `cyber` is
-    # empty because the LangChain client has no access_programs field)
+    # provenance stamp (same arguments as the shell wrapper passed; cyber is
+    # the Access program actually requested as access_programs.cyber)
     stamp = [_python(), str(C.S1 / "bin" / "stamp_run.py"),
              "--out", str(odir), "--stage", role, "--label", label,
              "--in-dir", str(pdir), "--model", model, "--effort", effort,
@@ -192,7 +187,7 @@ async def run_codex_role(role: str, pdir, odir, *, agent: str | None = None,
         timeout_raw=tmo_raw, timeout_s=tmo_s, tries=tries, par=par,
         tokens_path=tokens_path, preflight=preflight,
         preflight_cmd=preflight_cmd, limit=limit, sleep_scale=sleep_scale,
-        label=label, tools_root=tools_root)
+        label=label, tools_root=tools_root, cyber=cyber)
 
     print(f"{role} / {agent} / {effort} / {model} - {len(prompts)} prompts, "
           f"{par} at a time", flush=True)
@@ -246,7 +241,7 @@ async def run_gen(pdir, odir, *, backend=None,
     preflight_cmd = os.environ.get("PREFLIGHT_CMD") or None
     if sleep_scale is None:
         sleep_scale = C.float_env("LANGORCH_SLEEP_SCALE", 1.0)
-    _cyber = os.environ.get("CYBER") or ""  # accepted for compatibility, unused
+    cyber = C.cyber_program()  # CYBER -> Responses API access_programs.cyber
 
     pdir = pathlib.Path(pdir)
     odir = pathlib.Path(odir)
@@ -282,7 +277,7 @@ async def run_gen(pdir, odir, *, backend=None,
         timeout_raw=tmo_raw, timeout_s=tmo_s, tries=tries, par=par,
         tokens_path=tokens_path, preflight=preflight,
         preflight_cmd=preflight_cmd, sleep_scale=sleep_scale,
-        label=os.environ.get("LABEL") or "experiment")
+        label=os.environ.get("LABEL") or "experiment", cyber=cyber)
 
     print(f"gen / {effort} / {model} - {len(prompts)} prompts, "
           f"{par} at a time", flush=True)
