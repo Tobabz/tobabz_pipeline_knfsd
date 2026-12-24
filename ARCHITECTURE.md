@@ -468,7 +468,7 @@ Paths are relative to the repository root. `0_` is
 | `0_/scope.json` | the scope: directories, files, gated directories, exclusions |
 | `0_/lab.json` | the lab: topology, guest, export and fixtures, kernels, capabilities, oracle policy, concurrency facts |
 | `0_/async_entry.json` | entry points no client can drive, with the criterion and the map hash |
-| `0_/surface.jsonl`, `0_/surface_meta.json` | the enclosed map and what it was made from |
+| `0_/surface.jsonl`, `0_/surface_meta.json` | the map and what it was made from |
 | `0_/config/gcov.config` | the kernel configuration the labs are built from |
 | `0_/evidence/entry_tables.jsonl`, `entry_tables_excluded.jsonl`, `ops_tables.jsonl` | the declared dispatch tables: program, version, procedure, operation and the function behind it |
 | `0_/evidence/pipeline.jsonl` | the declared request pipeline stages |
@@ -630,7 +630,7 @@ pair cannot leave state for the next.
 
 **Where configuration lives.** Nothing is hard-coded to an install path:
 every script derives its root from its own location. The knobs are the files
-above (`scope.json`, `lab.json`, `async_entry.json`, the declared tables,
+above (`scope.json`, `lab.json`, the declared tables,
 `config/gcov.config`) and a small set of environment variables - the round
 knobs (`SELECT`, `SELECT_ALL`, `AGENTS`, `PAR`, `MAX_RETRY`, `S4_LIMIT`,
 `S4_BUDGET_MIN`, `S4_SERIAL`, `HOST_RESERVE_MB`, `ONLY`, `RUNS_DIR`), the
