@@ -1,161 +1,140 @@
-# Targeted kernel fuzzing pipeline (S0 - S4)
+# Targeted Kernel Fuzzing Pipeline
 
-A five-stage pipeline that turns a kernel source tree into judged sanitizer
-reports for a network-facing kernel service. As shipped it targets the in-kernel
-NFS server (`fs/nfsd`, `fs/lockd`, `fs/nfs_common`, `net/sunrpc`); the scope is
-data in `0_Pipeline_Preparation/scope.json`. Each stage reads only the previous
-stage's files, so a round can be stopped and resumed.
+Best of the Best 15기 취약점 분석 트랙 프로젝트 팀 토밥즈가 개발한 커널 취약점 분석 파이프라인입니다.
 
-| Stage | What it does | Entry point |
-|---|---|---|
-| S0 | Attack-surface map: CodeQL call graph + gcov reach measured from live traffic | `0_Pipeline_Preparation/bin/01_config.sh` … `10_evidence.sh` |
-| S1 | LLM triage + hunter agents propose candidate defects over the map; a pool merges and machine-checks them | `1_LLM_With_Static_Analyzer/bin/run_s1.sh` |
-| S2 | LLM writes one exact harness, seed, and control per candidate, with a kernel-checker or kmemleak oracle | `2_LLM_Harness_Seed_Generator/bin/run_gen.sh` |
-| S3 | Runs each harness on an isolated gcov worker; requires the expected function order and immutable trigger line in one execution | `3_LLM_Product_Testing/bin/gate.sh` |
-| S4 | Runs the exact S2 seed on KASAN / KCSAN / KMSAN kernels, judges reports, and checks controls | `4_Targeted_Fuzzing/bin/fuzz.sh` |
+## 소개
 
-`run.py` runs S1 - S4 as one round. S0 runs once per kernel configuration; a
-ready-made S0 map is included, so you can start at S1.
+커널 소스코드를 대상으로 취약점 후보를 분석하고, 테스트 생성과 실행 평가, 새니타이저 기반 검증 결과를 단계별로 관리하기 위해 개발하였습니다.
 
-## Requirements
+파이프라인은 **S0~S4의 다섯 단계**로 구성됩니다. LLM은 코드 분석과 테스트 작성 등 추론이 필요한 작업을 수행하고, 프로그램은 단계 진행과 상태 관리, 산출물 저장을 담당합니다. 각 단계는 파일 기반 산출물을 통해 연결되며, 분석이 중단된 경우 저장된 상태를 바탕으로 진행 상황을 확인할 수 있습니다.
 
-- Linux host, `bash` 5, `python3` 3.12, `git`, `clang`/`llvm`, GNU `time` (`/usr/bin/time`)
-- `qemu-system-x86_64`, `qemu-img`; about 20 GB RAM for two labs at once (sizes in `lab.json`)
-- Kernel source at `0_Pipeline_Preparation/work/src/linux-7.4-rc4`, or set `KERNEL_SRC`
-- Ubuntu cloud image at `0_Pipeline_Preparation/work/vm/resolute-cloudimg.img`
-- CodeQL CLI 2.27.x at `0_Pipeline_Preparation/work/codeql/codeql/codeql` (only to rebuild S0)
-- `codex` CLI on `PATH`, logged in (all LLM calls go through it)
+현재 저장소는 리눅스 커널의 NFS 서버와 관련 구성요소를 분석 대상으로 설정하고 있습니다.
 
-## Setup
+- `fs/nfsd`
+- `fs/lockd`
+- `fs/nfs_common`
+- `net/sunrpc`
 
-```sh
-cd 0_Pipeline_Preparation
-python3 -m venv work/venv && work/venv/bin/pip install lark interegular
-(cd ql && codeql pack install)                      # only to rebuild S0
-ssh-keygen -t ed25519 -N '' -f work/vm/lab_key      # host -> guest key
-export LAB_SSH_PUBKEY=$PWD/work/vm/lab_key.pub
-export MODEL=<codex model>                          # required, no default
-cd .. && 2_LLM_Harness_Seed_Generator/bin/gen_tables.sh   # wire-format tables
-```
+분석 범위는 `0_Pipeline_Preparation/scope.json`에서 관리합니다.
 
-## Build the labs
+## 파이프라인 구성
 
-Each lab is a server and a client guest. Build the gcov lab first (S0 and S3),
-then the sanitizer labs (S4).
-
-```sh
-cd 0_Pipeline_Preparation
-bin/01_config.sh analysis config/gcov.config plain
-bin/01_config.sh gcov     config/gcov.config gcov
-bin/build_lab_kernel.sh gcov
-vm/run-lab.sh up gcov && vm/fixture.sh gcov && probes/profile_facts.sh gcov
-```
-
-After S0 (or with the included map):
-
-```sh
-cd 0_Pipeline_Preparation
-bin/kcsan_scope.py --apply                       # limit KCSAN to the S0 scope
-S2=../2_LLM_Harness_Seed_Generator
-$S2/bin/build_kernel.sh kasan                    # KASAN + kmemleak
-$S2/bin/build_kernel.sh kcsan
-$S2/bin/build_kernel.sh kmsan
-vm/run-lab.sh down gcov
-for k in kasan kcsan; do vm/run-lab.sh up $k; vm/fixture.sh $k; bin/lab_evidence.sh $k; done
-../4_Targeted_Fuzzing/bin/build_kmemleak_test.sh kasan
-../4_Targeted_Fuzzing/bin/labcheck.sh kasan all          # kmemleak + crash-detection controls
-```
-
-KMSAN runs as a separate phase (it does not fit next to the others):
-
-```sh
-cd 0_Pipeline_Preparation
-vm/run-lab.sh down all && vm/run-lab.sh up kmsan
-vm/fixture.sh kmsan && bin/lab_evidence.sh kmsan
-```
-
-A kmemleak oracle without its KASAN `labcheck` record counts as *not measured*, not as
-*nothing found*. Kernel-checker routing is recorded by `bin/lab_evidence.sh`.
-
-## S0 map
-
-Included: `surface.jsonl`, `surface_meta.json`, `evidence/edges.jsonl`,
-`evidence/ql/MANIFEST.json`. Use them as they are to start at S1. Its coverage
-columns describe the lab it was measured in.
-
-To rebuild for another kernel or scope (needs the gcov lab and CodeQL):
-
-```sh
-cd 0_Pipeline_Preparation
-bin/02_extract.sh analysis && bin/03_validate.sh analysis
-ql/run_extract.sh q_fns q_direct q_indirect q_alias q_stores q_argstores \
-                  q_paramflow q_postgate q_diag
-python3 ql/build_graph.py
-bin/10_evidence.sh snapshot
-probes/setup_pynfs.sh && probes/remeasure.sh
-for t in evidence/gcov/*.tar.gz; do bin/04_gcov.sh "$(basename "$t" .tar.gz)"; done
-bin/05_surface.sh
-bin/09_async_entry.sh --out async_entry.json
-bin/06_verify.sh --write-numbers
-bin/06_verify.sh --promote          # replaces surface.jsonl only if verification passes
-bin/07_coverage.sh && bin/08_entry_totals.sh
-```
-
-## Run a round (S1 - S4)
-
-```sh
-SELECT=fs/nfsd/nfs3xdr.c,fs/nfsd/nfs3proc.c python3 run.py   # chosen files
-SELECT_ALL=1 python3 run.py                                  # whole S0 scope (many LLM calls)
-ONLY=<cand-id>,<cand-id> python3 run.py                      # re-run named candidates
-python3 run.py --check                                       # check closed rounds
-```
-
-`run.py` is restartable: the same command continues an interrupted round.
-
-Between two rounds, build the deterministic hypothesis conclusions and S0 gaps from a
-closed round (this makes no LLM call):
-
-```sh
-python3 bin/round_meta.py runs/round-N
-# writes runs/round-N/meta/{conclusions.jsonl,s0_blanks.jsonl,manifest.json}
-python3 bin/run_meta.py runs/round-N
-# calls the meta agent once and writes meta/{commands,check.json,next/,history.jsonl,result.json}
-```
-
-Starting round N+1 uses round N's `meta/next` template. If `meta/result.json` is absent,
-`run.py` runs this post-round meta step first; round 1 always uses v0.
-
-Confirm reported pairs (no traffic, control, harness alone, trigger):
-
-```sh
-python3 bin/acceptance.py --round <round> --reported-ledger
-R=runs/<round> bash 4_Targeted_Fuzzing/bin/confirm_queue.sh
-R=runs/<round> bash 4_Targeted_Fuzzing/bin/confirm_pair.sh <cand-id> kasan
-```
-
-Optional: a declared control seed per reported pair (`2_LLM_Harness_Seed_Generator/bin/control_ask.py`),
-and re-asking S1 when a candidate's location is wrong (`1_LLM_With_Static_Analyzer/bin/pool.py relocate`).
-
-## Configuration
-
-| Setting | Meaning |
+| 단계 | 주요 수행 내용 |
 |---|---|
-| `0_Pipeline_Preparation/scope.json` | kernel directories in scope |
-| `0_Pipeline_Preparation/lab.json` | lab guests, ports, memory, kernels and the oracles each carries |
-| `0_Pipeline_Preparation/config/gcov.config` | kernel config the labs are built from |
-| `KERNEL_SRC` | kernel tree path |
-| `MODEL`, `EFFORT`, `TMO`, `TRIES` | codex settings (`MODEL` is required) |
-| `CYBER` | optional; passed to codex only if set |
-| `SELECT`, `SELECT_ALL`, `AGENTS` | S1 file prefixes, whole scope, hunter lenses (`memory lifetime concurrency`) |
-| `PAR`, `S4_LIMIT`, `S4_BUDGET_MIN`, `RUNS_DIR` | round parallelism, S4 limits, round directory |
-| `GCOV_PREFIX` | gcov path under debugfs, if not derived from `work/build/gcov` |
+| **S0. 공격면 지도 생성** | CodeQL 기반 코드 구조 정보와 gcov 실행 관측 결과를 바탕으로 대상의 분석 범위를 정리합니다. |
+| **S1. 취약점 후보 탐색** | LLM 분석 에이전트가 관점별로 코드를 검토하고, 후보와 분석 근거를 정리합니다. |
+| **S2. 테스트 생성** | 후보를 검토하기 위한 테스트 코드와 입력 데이터를 준비합니다. |
+| **S3. 테스트 평가** | 테스트의 실행 가능성과 검토 대상에 대한 도달 여부를 평가합니다. |
+| **S4. Targeted Fuzzing** | 새니타이저 기반 동적 검증 결과를 수집하고, 보고서와 판정 자료를 정리합니다. |
 
-## Output
+## 단계별 설명
 
-| Path | Contents |
+### S0. 공격면 지도 생성
+
+대상 구현체의 주요 구성요소와 함수 간 관계를 조사하고, 실험 환경에서 관측할 수 있는 실행 범위를 정리하는 단계입니다.
+
+CodeQL에서 추출한 코드 구조 정보와 gcov 측정 결과를 함께 활용하여 공격면 지도를 구성합니다. 이후 분석에서는 이 자료를 바탕으로 대상의 구조와 검증 가능한 범위를 확인합니다.
+
+저장소에는 미리 생성한 공격면 지도와 관련 근거 자료가 포함되어 있습니다. 지도에 기록된 커버리지와 환경 정보는 해당 자료를 생성할 때 사용한 실험 환경을 기준으로 합니다.
+
+### S1. 취약점 후보 탐색
+
+공격면 지도와 소스코드를 바탕으로 LLM 분석 에이전트가 취약점 후보를 검토하는 단계입니다.
+
+메모리 안전성, 객체 생명주기, 동시성 등의 관점에 따라 분석을 수행하고, 후보별 근거와 확인이 필요한 사항을 기록합니다. 수집된 후보는 후보 풀에서 통합하고 형식을 점검하며, 이후 단계에서 결과를 추적할 수 있도록 관리합니다.
+
+### S2. 테스트 생성
+
+취약점 후보의 분석 근거를 실행 결과와 대조하기 위한 테스트 코드와 입력 데이터를 준비하는 단계입니다.
+
+생성한 하네스와 시드는 해당 후보에 연결하여 저장합니다. 테스트에서 확인할 관측 기준도 함께 정리하여, 후속 평가에서 어떤 근거로 결과를 판단했는지 확인할 수 있도록 합니다.
+
+### S3. 테스트 평가
+
+gcov 기반 실험 환경에서 테스트를 실행하고, 검토 대상에 도달했는지 평가하는 단계입니다.
+
+도달 측정 결과와 평가 판정을 저장하여 테스트의 준비 상태를 확인할 수 있도록 합니다. 실행 과정에서 확보한 기록은 후속 검토와 테스트 보완에 활용합니다.
+
+### S4. Targeted Fuzzing
+
+KASAN, KCSAN, KMSAN 기반 실험 환경에서 수집한 관측 결과를 검토하고, 후보별 판정 자료를 정리하는 단계입니다.
+
+새니타이저 보고서, 커널 로그 및 관측 결과를 후보 정보와 연결하여 저장합니다. 최종 결과는 판정 기록과 보고 목록으로 관리하며, 라운드별 요약 자료에서 진행 상황을 확인할 수 있습니다.
+
+## 분석 라운드 및 상태 관리
+
+S1~S4를 하나의 분석 라운드로 관리합니다. `run.py`는 각 단계의 진행 상태와 산출물을 연결하는 역할을 담당합니다.
+
+단계별 결과는 라운드 디렉터리에 저장하며, 후보의 분석 근거와 테스트, 평가 결과, 동적 검증 기록을 함께 추적할 수 있도록 구성하였습니다.
+
+S0는 커널 설정에 따른 기초 자료를 생성하는 단계입니다. 기존 공격면 지도를 활용할 때는 해당 자료에 기록된 대상 범위와 실험 환경을 함께 확인해야 합니다.
+
+## 프로젝트 구성
+
+- `0_Pipeline_Preparation/`  
+  분석 범위, 실험 환경, 커널 설정 및 S0 공격면 지도 자료를 관리합니다.
+
+- `1_LLM_With_Static_Analyzer/`  
+  LLM 기반 코드 검토와 취약점 후보 관리를 담당합니다.
+
+- `2_LLM_Harness_Seed_Generator/`  
+  후보별 테스트 하네스와 시드 등 실행 자료를 관리합니다.
+
+- `3_LLM_Product_Testing/`  
+  테스트 실행과 도달 측정, 평가 결과를 관리합니다.
+
+- `4_Targeted_Fuzzing/`  
+  새니타이저 기반 검증 결과와 보고서 판정을 관리합니다.
+
+- `bin/`  
+  라운드 결과와 보고 자료를 확인하는 공통 도구를 포함합니다.
+
+- `runs/`  
+  라운드별 분석 결과와 실행 기록을 저장합니다.
+
+## 주요 구성 파일
+
+| 파일 | 주요 내용 |
 |---|---|
-| `runs/<round>/1_llm/` | S1 answers and the candidate pool |
-| `runs/<round>/2_gen/` | harnesses and seeds |
-| `runs/<round>/3_test/` | reach measurements and gate decisions |
-| `runs/<round>/4_fuzz/` | S4 verdicts, dmesg and oracle output, `reported_ledger.json` |
-| `runs/<round>/RESULT.md` | round summary |
+| `0_Pipeline_Preparation/scope.json` | 분석 대상 커널 디렉터리와 범위 |
+| `0_Pipeline_Preparation/lab.json` | 실험용 가상 머신, 메모리, 커널 및 관측 환경 정보 |
+| `0_Pipeline_Preparation/config/gcov.config` | gcov 기반 실험 환경의 커널 설정 |
+| `surface.jsonl` | 공격면 지도 |
+| `surface_meta.json` | 공격면 지도의 대상 및 생성 환경 정보 |
+| `evidence/edges.jsonl` | 코드 구조와 관계에 대한 근거 자료 |
+| `evidence/ql/MANIFEST.json` | CodeQL 추출 자료의 구성 정보 |
+
+## 요구 환경
+
+분석에는 Linux 호스트와 커널 빌드 환경, QEMU 기반 가상 머신 및 LLM 이용 환경이 필요합니다.
+
+- Linux 호스트
+- Bash 5
+- Python 3.12
+- Git, Clang/LLVM, GNU time
+- QEMU
+- 커널 소스코드 및 Ubuntu 클라우드 이미지
+- S0 재생성을 위한 CodeQL CLI 2.27.x
+- 인증된 Codex CLI 이용 환경
+
+두 실험 환경을 동시에 사용하는 구성에서는 약 20GB의 메모리가 필요하며, 구체적인 가상 머신 자원 설정은 `lab.json`에서 관리합니다.
+
+## 결과 파일
+
+분석 결과는 `runs/<round>/` 아래에 단계별로 저장합니다.
+
+| 경로 | 저장 내용 |
+|---|---|
+| `runs/<round>/1_llm/` | S1 분석 응답과 취약점 후보 풀 |
+| `runs/<round>/2_gen/` | 후보별 하네스와 시드 |
+| `runs/<round>/3_test/` | 도달 측정 결과와 테스트 평가 판정 |
+| `runs/<round>/4_fuzz/` | S4 판정, 커널 로그, 관측 결과 및 보고 목록 |
+| `runs/<round>/RESULT.md` | 라운드 전체 결과 요약 |
+
+## 결과 해석
+
+분석 결과를 검토할 때는 후보의 근거, 테스트 평가 결과, 새니타이저 보고서 및 실험 환경을 함께 확인해야 합니다.
+
+관측 수단의 측정 가능성을 확인한 기록도 결과 해석에 포함합니다. 해당 기록이 없는 항목은 **미측정 상태**로 관리하여, 결함이 관찰되지 않은 결과와 구분합니다.
+
+공격면 지도와 커버리지 수치는 자료를 생성한 커널 설정과 실험 환경에 종속됩니다. 결과를 비교하거나 활용할 때는 대상 버전과 설정, 측정 범위를 함께 확인해야 합니다.
